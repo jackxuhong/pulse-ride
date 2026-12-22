@@ -32,8 +32,8 @@ until the hardware is replaced: history, reports and coaching live on Pulse Hub.
 - Finished rides are saved locally and sent to the hub (`POST /api/v1/workouts`) as `pulse.workout/1` records, from
   an outbox that waits for the hub. Old rides on the tablet can go up the same way as a backfill.
 - Live data to the hub's MQTT broker for Home Assistant.
-- The record and API are described in
-  [Pulse Run's docs/workout-record.md](https://github.com/jackxuhong/pulse-run/blob/main/docs/workout-record.md);
+- The [record](https://github.com/jackxuhong/pulse-home/blob/main/architecture/workout-record.md) and
+  [API](https://github.com/jackxuhong/pulse-home/blob/main/architecture/api.md) are described in Pulse Home;
   a ride uses `"app": "pulse-ride"`, `"activity": "bike"`, a `bike` block in place of `treadmill`, and samples with
   `cadence_rpm`, `power_w` and `resistance`.
 
