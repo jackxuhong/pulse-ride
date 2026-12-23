@@ -18,8 +18,8 @@ if "%PA%"=="" (echo VERSION must look like 1.2.3& exit /b 1)
 )
 rc /nologo /I build /fo build\version.res src\version.rc || exit /b 1
 set CL=/nologo /utf-8 /std:c++17 /EHsc /O2 /MT /W4 /D_WIN32_WINNT=0x0603 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Fobuild\
-cl src\selftest.cpp src\store.cpp src\route.cpp /Fe:build\selftest.exe || exit /b 1
+cl src\selftest.cpp src\store.cpp src\route.cpp src\record.cpp /Fe:build\selftest.exe || exit /b 1
 build\selftest.exe || exit /b 1
-cl /I build src\main.cpp src\bike.cpp src\store.cpp src\route.cpp src\update.cpp build\version.res /Fe:build\pulseride.exe /link /SUBSYSTEM:WINDOWS,6.03 || exit /b 1
+cl /I build src\main.cpp src\bike.cpp src\store.cpp src\route.cpp src\update.cpp src\hub.cpp src\record.cpp build\version.res /Fe:build\pulseride.exe /link /SUBSYSTEM:WINDOWS,6.03 || exit /b 1
 rem echelon_test uses the Windows min/max macros
 cl /UNOMINMAX echelon_test.cpp /Fe:build\echelon_test.exe /link /SUBSYSTEM:CONSOLE,6.03 || exit /b 1

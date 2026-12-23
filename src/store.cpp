@@ -56,6 +56,8 @@ std::vector<Profile> loadProfiles() {
         p.age = _wtoi(k[L"age"].c_str());
         p.weight = _wtoi(k[L"weight"].c_str());
         p.email = k[L"email"];
+        for (wchar_t c : k[L"hub_id"]) if (c >= L'0' && c <= L'9') p.hubId += (char)c;
+        p.onHub = !p.hubId.empty() && k[L"hub"] != L"0";
         for (auto& w : fs::directory_iterator(d.path(), ec)) p.workouts += w.path().extension() == L".csv";
         out.push_back(p);
     }
@@ -101,6 +103,7 @@ bool saveProfile(const Profile& p, const wstring& oldName) {
     if (!f) return false;
     fwprintf(f, L"age=%ls\nweight=%ls\nemail=%ls\n", p.age ? std::to_wstring(p.age).c_str() : L"",
              p.weight ? std::to_wstring(p.weight).c_str() : L"", p.email.c_str());
+    if (!p.hubId.empty()) fwprintf(f, L"hub_id=%ls\nhub=%d\n", wstring(p.hubId.begin(), p.hubId.end()).c_str(), p.onHub ? 1 : 0);
     return fclose(f) == 0;
 }
 
@@ -114,12 +117,16 @@ bool deleteProfile(const wstring& name) {
 
 static const wchar_t* phaseName(Phase p) { return p == Phase::Warmup ? L"warmup" : p == Phase::Main ? L"main" : L"cooldown"; }
 
-bool saveWorkout(const wstring& profile, const SYSTEMTIME& s, const wchar_t* mode, const wchar_t* program, const Workout& w) {
+bool saveWorkout(const wstring& profile, const SYSTEMTIME& s, const wchar_t* mode, const wchar_t* program, const Workout& w,
+                 bool simulated, wstring* path) {
     wchar_t name[32];
     swprintf(name, 32, L"%04d-%02d-%02d_%02d-%02d.csv", s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute);
-    FILE* f = _wfopen((g_root / profile / name).c_str(), L"wx, ccs=UTF-8");  // x: never overwrite an existing workout
+    fs::path file = g_root / profile / name;
+    FILE* f = _wfopen(file.c_str(), L"wx, ccs=UTF-8");  // x: never overwrite an existing workout
     if (!f) return false;
+    if (path) *path = file.wstring();
     fwprintf(f, L"start,%04d-%02d-%02d %02d:%02d:%02d\nmode,%ls\n", s.wYear, s.wMonth, s.wDay, s.wHour, s.wMinute, s.wSecond, mode);
+    if (simulated) fwprintf(f, L"simulated,1\n");
     if (*program && w.routeLength > 0) fwprintf(f, L"route,%ls\nroute_km,%.2f\n", program, w.routeLength / 1000);
     else if (*program) fwprintf(f, L"program,%ls\nlength_min,%.0f\n", program, w.mainLength / 60);
     fwprintf(f, L"total_s,%.0f\nmoving_s,%.0f\ndistance_km,%.3f\navg_speed_kmh,%.1f\nmax_speed_kmh,%.1f\n", w.elapsed, w.moving,
@@ -203,4 +210,63 @@ std::vector<Sample> loadSamples(const wstring& file) {
     }
     fclose(f);
     return out;
+}
+
+wstring hubFolderName(const wstring& name, const std::string& id) {
+    wstring n;
+    for (wchar_t c : name) n += c < 32 || wcschr(L"\\/:*?\"<>|", c) ? L'_' : c;
+    n.erase(0, n.find_first_not_of(L' '));
+    if (n.size() > 24) n.resize(24);
+    while (!n.empty() && (n.back() == L' ' || n.back() == L'.')) n.pop_back();
+    if (n.empty()) n = L"Person " + wstring(id.begin(), id.end());
+    if (same(n, L"Guest")) n = L"Guest (hub)";
+    return n;
+}
+
+bool applyHubPeople(const std::vector<HubPerson>& hub) {
+    std::vector<Profile> all = loadProfiles();
+    bool changed = false;
+    auto taken = [&](const wstring& n, const Profile* except) {
+        for (auto& o : all)
+            if (&o != except && same(o.name, n)) return true;
+        return false;
+    };
+    for (auto& h : hub) {
+        if (h.id.empty()) continue;
+        Profile* p = nullptr;
+        for (auto& o : all)
+            if (o.hubId == h.id) p = &o;
+        wstring want = hubFolderName(h.name, h.id);
+        if (!p)  // someone already on this tablet with the same name is the same person
+            for (auto& o : all)
+                if (o.hubId.empty() && same(o.name, want)) p = &o;
+        if (!p) {
+            all.push_back(Profile());
+            p = &all.back();
+        }
+        Profile n = *p;
+        wstring old = n.name;
+        if (old.empty() || !same(old, want)) {  // new, or renamed on the hub
+            wstring name = want;
+            if (taken(name, p)) name = want.substr(0, 18) + L" (" + wstring(h.id.begin(), h.id.end()) + L")";
+            if (!taken(name, p)) n.name = name;
+        }
+        if (n.name.empty()) { all.pop_back(); continue; }  // a new person with no free name: tried again next time
+        n.hubId = h.id;
+        n.onHub = true;
+        n.age = h.age;
+        n.weight = h.weight;
+        if (!old.empty() && n.name == old && n.hubId == p->hubId && n.onHub == p->onHub && n.age == p->age && n.weight == p->weight) continue;
+        if (saveProfile(n, old)) { *p = n; changed = true; }
+        else if (old.empty()) all.pop_back();
+    }
+    for (auto& o : all) {
+        if (o.hubId.empty() || !o.onHub) continue;
+        bool listed = false;
+        for (auto& h : hub) listed = listed || h.id == o.hubId;
+        if (listed) continue;
+        o.onHub = false;  // kept, with its rides, as a person on this tablet only
+        if (saveProfile(o, o.name)) changed = true;
+    }
+    return changed;
 }

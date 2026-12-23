@@ -3,8 +3,10 @@
 //   --sim             fake a pedalling bike (space bar toggles pedalling)
 //   --window          run in a 1366x768 window instead of full screen
 //   --data DIR        keep profiles and workouts in DIR instead of Data\ next to the exe
+//   --hub-sync        sync with Pulse Hub once (people, then waiting rides) and exit; with --backfill, also queue the
+//                     earlier rides of the hub people. Exit code 0 sent, 1 no hub set, 2 can't reach it, 3 rides left
 //   --shot NAME FILE [W H]  draw one screen to a PNG and exit. NAME: home, home-nobike, home-profiles, home-exit, form,
-//                     form-confirm, warmup, main, paused, cooldown, summary, summary-saved, history, presets,
+//                     form-confirm, form-hub, settings, warmup, main, paused, cooldown, summary, summary-saved, history, presets,
 //                     presets-hr, preset-hills, preset-fatburn, summary-preset, routes, route, summary-route (these use
 //                     the GPX files in Routes\); add -alex to a workout one to ride as
 //                     the sample profile (age and weight set)
@@ -22,6 +24,7 @@
 #include <string>
 #include <vector>
 #include "bike.h"
+#include "hub.h"
 #include "route.h"
 #include "store.h"
 #include "update.h"
@@ -57,10 +60,10 @@ static std::map<unsigned long long, ComPtr<IDWriteTextFormat>> g_fmts;
 static float g_alpha = 1, g_scale = 1, g_ox = 0, g_oy = 0;
 
 // ---- app state
-enum Screen { HOME, RIDE, SUMMARY, FORM, HISTORY, PRESETS, ROUTES };
+enum Screen { HOME, RIDE, SUMMARY, FORM, HISTORY, PRESETS, ROUTES, SETTINGS };
 enum Btn { B_NONE, B_EXIT, B_FREE, B_SKIP, B_PAUSE, B_END, B_MINUS, B_PLUS, B_DONE, B_NEW, B_HISTORY, B_SAVE, B_CANCEL,
            B_DELETE, B_DEL_YES, B_DEL_NO, B_VIEW, B_BACK, B_PRESETS, B_START, B_EXIT_YES, B_EXIT_NO, B_ROUTES, B_RIDE_ROUTE,
-           B_UPD_YES, B_UPD_NO,
+           B_UPD_YES, B_UPD_NO, B_SETTINGS, B_SET_SAVE, B_SYNC, B_BACKFILL,
            B_PROFILE = 100,  // + 0 for Guest, + 1 + index for a profile
            B_EDIT = 200,     // + profile index
            B_PROG = 300,     // + Program
@@ -84,7 +87,7 @@ static bool g_saved;
 
 // profile form
 static int g_editing;  // profile index, -1 for a new one
-static HWND g_edits[4];  // name, email, age, weight
+static HWND g_edits[4];  // name, email, age, weight; on Settings, the hub address and the bike's name
 static HFONT g_editFont;
 static HBRUSH g_panelBrush;
 static wstring g_formErr;
@@ -92,6 +95,11 @@ static int g_formErrField = -1;
 static bool g_confirm;
 static bool g_confirmExit;  // home screen's Exit asks first
 static bool g_updateIgnored;  // Ignore hides the update offer until the next start
+
+// Pulse Hub
+static const UINT WM_HUB_PEOPLE = WM_APP + 1;  // lParam: std::vector<HubPerson>* from hub.cpp's thread
+static std::vector<HubPerson>* g_hubPeople;    // the newest list, applied once the home screen is showing
+static wstring g_hubNote;                      // the result of Send earlier rides, on Settings
 
 // history
 static std::vector<Saved> g_hist;
@@ -125,11 +133,20 @@ static ULONGLONG g_routeAt;
 static bool bikeNeeded() { return g_screen == RIDE || g_screen == PRESETS || g_screen == ROUTES; }
 static const Profile* cur() { return g_sel >= 0 ? &g_profiles[g_sel] : nullptr; }
 static wstring curName() { return cur() ? cur()->name : L"Guest"; }
-static void reloadProfiles(wstring select) {  // by value: callers often pass a name from g_profiles itself
+static void reloadProfiles(wstring select, std::string hubId = "") {  // by value: callers often pass a name from g_profiles itself
     g_profiles = loadProfiles();
     g_sel = -1;
     for (int i = 0; i < (int)g_profiles.size(); i++)
-        if (g_profiles[i].name == select) g_sel = i;
+        if (hubId.empty() ? g_profiles[i].name == select : g_profiles[i].hubId == hubId) g_sel = i;
+}
+// Applies the hub's newest list of people, only on the home screen so nobody is renamed mid-ride or mid-edit.
+static void applyHubList() {
+    if (!g_hubPeople || g_screen != HOME) return;
+    std::string keepId = g_sel >= 0 ? g_profiles[g_sel].hubId : "";
+    wstring keep = g_sel >= 0 ? g_profiles[g_sel].name : L"";
+    if (applyHubPeople(*g_hubPeople)) reloadProfiles(keep, keepId);
+    delete g_hubPeople;
+    g_hubPeople = nullptr;
 }
 
 // ---- drawing helpers
@@ -284,10 +301,10 @@ static void topBar(const wstring& title, int phase, float right = W - 27, bool s
     if (!note.empty()) text(note, rc(x - 360, 0, x - 12, BAR), 40, FG, SEMI, 2);
 }
 // A button at the right end of the top bar; returns where the status should end.
-static float barButton(int id, const wstring& s, int style = ST_GHOST) {
+static float barButton(int id, const wstring& s, int style = ST_GHOST, float right = W - 27) {
     float w = textWidth(s, 28, SEMI) + 60;
-    button(id, rc(W - 27 - w, BAR / 2 - 30, W - 27, BAR / 2 + 30), s, style, true, 28);
-    return W - 27 - w - 24;
+    button(id, rc(right - w, BAR / 2 - 30, right, BAR / 2 + 30), s, style, true, 28);
+    return right - w - 24;
 }
 
 // A modal Cancel / yes dialog over the dimmed screen. Draw it last: it drops the screen's touch targets.
@@ -350,7 +367,8 @@ static int programWant() {
 
 // ---- screens
 static void drawHome() {
-    topBar(L"Pulse Ride", -1, barButton(B_EXIT, L"Exit"));
+    float right = barButton(B_EXIT, L"Exit");
+    topBar(L"Pulse Ride", -1, barButton(B_SETTINGS, L"Settings", ST_GHOST, right + 10));
     float vx = 27 + textWidth(L"Pulse Ride", 36, SEMI) + 16;
     text(L"v" APP_VERSION, rc(vx, 0, vx + 200, BAR), 24, MUTE);
     label(L"WHO'S RIDING?", rc(41, TOP + 4, 600, TOP + 32));
@@ -607,10 +625,13 @@ static void drawForm() {
     float x = W - 27, y0 = BAR / 2 - 30, y1 = BAR / 2 + 30;
     button(B_SAVE, rc(x - 150, y0, x, y1), L"Save", ST_ACCENT, true, 28);
     button(B_CANCEL, rc(x - 314, y0, x - 164, y1), L"Cancel", ST_GHOST, true, 28);
-    if (g_editing >= 0) button(B_DELETE, rc(x - 568, y0, x - 328, y1), L"Delete profile", ST_GHOST, true, 28);
+    bool hub = g_editing >= 0 && g_profiles[g_editing].fromHub();  // a hub person can come back, so no Delete
+    if (g_editing >= 0 && !hub) button(B_DELETE, rc(x - 568, y0, x - 328, y1), L"Delete profile", ST_GHOST, true, 28);
     static const wchar_t* names[] = { L"Name *", L"Email", L"Age", L"Weight (kg)" };
     static const wchar_t* hints[] = { L"Up to 24 characters", L"Saved for emailing summaries in a later version.",
                                       L"Turns on heart-rate zones and programs.", L"Turns on calories and routes." };
+    static const wchar_t* hubHints[] = { L"From Pulse Hub: change it there.", hints[1], L"From Pulse Hub: change it there.",
+                                         L"From Pulse Hub: change it there." };
     HWND focus = GetFocus();
     for (int i = 0; i < 4; i++) {
         D2D1_RECT_F b = fieldBox(i);
@@ -618,13 +639,58 @@ static void drawForm() {
         label(names[i], rc(b.left, b.top - 30, b.right, b.top - 4));
         fill(b, PANEL, 9);
         outline(b, err ? BAD : focus && focus == g_edits[i] ? ACC : LINE, 9, 2);
-        text(err ? g_formErr : hints[i], rc(b.left, b.bottom + 6, b.right, b.bottom + 34), 18, err ? BAD : MUTE);
+        text(err ? g_formErr : hub ? hubHints[i] : hints[i], rc(b.left, b.bottom + 6, b.right, b.bottom + 34), 18, err ? BAD : MUTE);
     }
+    if (hub) text(L"This person comes from Pulse Hub, and their rides are sent to it.", rc(41, TOP + 300, W - 41, TOP + 340), 22, MUTE);
+    else if (g_editing >= 0 && !g_profiles[g_editing].hubId.empty())
+        text(L"Pulse Hub no longer lists this person, so their rides stay on this tablet.", rc(41, TOP + 300, W - 41, TOP + 340), 22, MUTE);
     if (!g_confirm) return;
     int n = g_profiles[g_editing].workouts;
     dialog(L"Delete " + g_profiles[g_editing].name + L"?",
            n ? L"This also deletes " + workoutCount(n) + L". It can't be undone." : wstring(L"It has no saved workouts."),
            B_DEL_NO, B_DEL_YES, L"Delete", ST_DANGER);
+}
+
+// Settings: the hub's address and this bike's name in two text boxes, then how the link is doing.
+static void drawSettings() {
+    topBar(L"Settings", -1, 0, false);
+    float x = W - 27, y0 = BAR / 2 - 30, y1 = BAR / 2 + 30;
+    button(B_SET_SAVE, rc(x - 150, y0, x, y1), L"Save", ST_ACCENT, true, 28);
+    button(B_CANCEL, rc(x - 314, y0, x - 164, y1), L"Back", ST_GHOST, true, 28);
+    static const wchar_t* names[] = { L"Pulse Hub address", L"This bike's name" };
+    static const wchar_t* hints[] = { L"Like " PULSE_DEFAULT_HUB L". Empty keeps every ride on this tablet.",
+                                      L"Goes into each ride sent to the hub. Change it before the first one." };
+    HWND focus = GetFocus();
+    for (int i = 0; i < 2; i++) {
+        D2D1_RECT_F b = fieldBox(i);
+        bool err = i == g_formErrField;
+        label(names[i], rc(b.left, b.top - 30, b.right, b.top - 4));
+        fill(b, PANEL, 9);
+        outline(b, err ? BAD : focus && focus == g_edits[i] ? ACC : LINE, 9, 2);
+        text(err ? g_formErr : hints[i], rc(b.left, b.bottom + 6, b.right, b.bottom + 34), 18, err ? BAD : MUTE);
+    }
+    D2D1_RECT_F p = rc(41, TOP + 170, W - 41, TOP + 470);
+    fill(p, PANEL, 14);
+    label(L"PULSE HUB", rc(p.left + 28, p.top + 22, p.right, p.top + 48));
+    HubStatus st = hubStatus();
+    int people = hubPeople(), waiting = hubWaiting(), refused = hubRefused();
+    wstring head = st == HubStatus::NotSet ? L"Not set: rides stay on this tablet"
+                 : st == HubStatus::NotTried ? L"Not reached yet"
+                 : st == HubStatus::Ok ? L"Reached"
+                                       : L"Can't reach it: " + hubError();
+    UINT32 dot = st == HubStatus::Ok ? OK : st == HubStatus::Unreachable ? BAD : LINE;
+    R->FillEllipse(D2D1::Ellipse(D2D1::Point2F(p.left + 40, p.top + 84), 10, 10), br(dot));
+    text(head, rc(p.left + 64, p.top + 60, p.right - 28, p.top + 108), 32, FG, SEMI);
+    wstring line = people >= 0 ? (people == 1 ? L"1 person from the hub" : num(people) + L" people from the hub") : L"No list of people yet";
+    line += L"  ·  " + (waiting == 1 ? wstring(L"1 ride waiting to send") : num(waiting) + L" rides waiting to send");
+    if (refused) line += L"  ·  " + num(refused) + L" refused by the hub, kept in Data\\Outbox";
+    text(line, rc(p.left + 28, p.top + 116, p.right - 28, p.top + 150), 22, MUTE);
+    text(L"Rides of people from the hub are sent after each ride, and every minute while it can't be reached. "
+         L"Guests and people kept on this tablet stay here.", rc(p.left + 28, p.top + 154, p.right - 28, p.top + 188), 19, MUTE);
+    bool on = st != HubStatus::NotSet;
+    button(B_SYNC, rc(p.left + 28, p.bottom - 96, p.left + 288, p.bottom - 28), L"Sync now", ST_NORMAL, on);
+    button(B_BACKFILL, rc(p.left + 308, p.bottom - 96, p.left + 648, p.bottom - 28), L"Send earlier rides", ST_NORMAL, on);
+    text(g_hubNote, rc(p.left + 672, p.bottom - 96, p.right - 28, p.bottom - 28), 22, FG);
 }
 
 static const D2D1_RECT_F kList = { 27, BAR + 14, 540, H - 20 };
@@ -860,6 +926,7 @@ static void draw(float w, float h) {
     case HISTORY: drawHistory(); break;
     case PRESETS: drawPresets(); break;
     case ROUTES: drawRoutes(); break;
+    case SETTINGS: drawSettings(); break;
     }
 }
 
@@ -884,6 +951,7 @@ static void placeEdits() {
     if (!g_edits[0]) return;
     HFONT f = CreateFontW(-(int)(26 * g_scale + 0.5f), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     for (int i = 0; i < 4; i++) {
+        if (!g_edits[i]) continue;
         D2D1_RECT_F b = inset(fieldBox(i), 14);
         MoveWindow(g_edits[i], (int)(g_ox + b.left * g_scale), (int)(g_oy + b.top * g_scale), (int)((b.right - b.left) * g_scale),
                    (int)((b.bottom - b.top) * g_scale), TRUE);
@@ -892,7 +960,7 @@ static void placeEdits() {
     if (g_editFont) DeleteObject(g_editFont);
     g_editFont = f;
 }
-static void showEdits(bool on) { for (HWND e : g_edits) ShowWindow(e, on ? SW_SHOW : SW_HIDE); }
+static void showEdits(bool on) { for (HWND e : g_edits) if (e) ShowWindow(e, on ? SW_SHOW : SW_HIDE); }
 static void openForm(int idx) {
     g_editing = idx;
     g_formErr.clear();
@@ -906,19 +974,35 @@ static void openForm(int idx) {
         g_edits[i] = CreateWindowExW(0, L"EDIT", vals[i].c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | (i >= 2 ? ES_NUMBER : 0),
                                      0, 0, 0, 0, g_hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
         SendMessageW(g_edits[i], EM_SETLIMITTEXT, limits[i], 0);
+        if (p.fromHub() && i != 1) SendMessageW(g_edits[i], EM_SETREADONLY, TRUE, 0);  // the hub owns these
     }
     placeEdits();
     if (idx < 0 && g_edits[0]) SetFocus(g_edits[0]);
 }
+static void openSettings() {
+    g_formErr.clear();
+    g_formErrField = -1;
+    g_hubNote.clear();
+    g_screen = SETTINGS;
+    HubSettings s = hubSettings();
+    wstring vals[2] = { s.url, wstring(s.device.begin(), s.device.end()) };
+    const int limits[2] = { 200, 40 };
+    for (int i = 0; i < 2; i++) {
+        g_edits[i] = CreateWindowExW(0, L"EDIT", vals[i].c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 0, 0, g_hwnd, nullptr,
+                                     GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(g_edits[i], EM_SETLIMITTEXT, limits[i], 0);
+    }
+    placeEdits();
+}
 static void closeForm() {
-    for (HWND& e : g_edits) { DestroyWindow(e); e = nullptr; }
+    for (HWND& e : g_edits) { if (e) DestroyWindow(e); e = nullptr; }
     hideTouchKeyboard();
     SetFocus(g_hwnd);
     g_screen = HOME;
 }
 static wstring editText(int i) {
-    wchar_t b[128] = {};
-    GetWindowTextW(g_edits[i], b, 128);
+    wchar_t b[256] = {};
+    GetWindowTextW(g_edits[i], b, 256);
     wstring s = b;
     s.erase(0, s.find_first_not_of(L' '));
     s.erase(s.find_last_not_of(L' ') + 1);
@@ -926,12 +1010,18 @@ static wstring editText(int i) {
 }
 static void saveForm() {
     Profile p;
-    p.name = editText(0);
+    if (g_editing >= 0) p = g_profiles[g_editing];  // keeps the hub link
+    bool hub = p.fromHub();
+    if (!hub) {
+        p.name = editText(0);
+        p.age = _wtoi(editText(2).c_str());
+        p.weight = _wtoi(editText(3).c_str());
+    }
     p.email = editText(1);
-    p.age = _wtoi(editText(2).c_str());
-    p.weight = _wtoi(editText(3).c_str());
     wstring old = g_editing >= 0 ? g_profiles[g_editing].name : L"";
-    g_formErr = checkProfile(p, old, g_profiles, &g_formErrField);
+    Profile check = p;
+    if (hub) check.age = check.weight = 0;  // the hub's values aren't held to this form's limits
+    g_formErr = checkProfile(check, old, g_profiles, &g_formErrField);
     if (g_formErr.empty() && !saveProfile(p, old)) {
         g_formErr = L"Couldn't save. Try another name, and check the Data folder isn't open elsewhere.";
         g_formErrField = 0;
@@ -939,6 +1029,23 @@ static void saveForm() {
     if (!g_formErr.empty()) return;
     closeForm();
     reloadProfiles(p.name);
+}
+static void saveSettings() {
+    HubSettings s;
+    s.url = editText(0);
+    wstring dev = editText(1);
+    s.device = std::string(dev.begin(), dev.end());  // cleaned to a-z, 0-9, - and _ when saved
+    if (!s.url.empty() && s.url.find_first_of(L" \t") != wstring::npos) {
+        g_formErr = L"An address has no spaces, like " PULSE_DEFAULT_HUB;
+        g_formErrField = 0;
+        return;
+    }
+    if (!hubSaveSettings(s)) {
+        g_formErr = L"Couldn't save. Check the Data folder isn't open elsewhere.";
+        g_formErrField = 0;
+        return;
+    }
+    closeForm();
 }
 static void confirmDelete(bool yes) {
     g_confirm = false;
@@ -1002,10 +1109,20 @@ static void finishWorkout() {
     if (g_wk.endedInWarmup) g_saveNote = L"Not saved · ended during warm-up";
     else if (!cur()) g_saveNote = L"Not saved · Guest workouts aren't saved";
     else if (!g_wk.worthSaving()) g_saveNote = L"Not saved · main part under " + clock(Workout::kMinMainToSave);
-    else if (!saveWorkout(cur()->name, g_start, g_route ? L"Route" : g_preset ? L"Preset" : L"Free ride",
-                          g_route ? g_rt.name.c_str() : g_preset ? kProgName[(int)g_prog] : L"", g_wk))
-        g_saveNote = L"Not saved · couldn't write to the Data folder";
-    else { g_saved = true; g_saveNote = L"Saved"; reloadProfiles(cur()->name); }
+    else {
+        wstring file;
+        if (!saveWorkout(cur()->name, g_start, g_route ? L"Route" : g_preset ? L"Preset" : L"Free ride",
+                         g_route ? g_rt.name.c_str() : g_preset ? kProgName[(int)g_prog] : L"", g_wk, g_sim, &file))
+            g_saveNote = L"Not saved · couldn't write to the Data folder";
+        else {
+            g_saved = true;
+            // A hub person's ride goes in the outbox, and is sent now or when the hub can next be reached.
+            bool queued = !g_sim && cur()->fromHub() && hubQueueRide(file, *cur());
+            if (queued) hubPoke(false);
+            g_saveNote = queued ? L"Saved · sending to Pulse Hub" : g_sim ? L"Saved · simulated, not sent" : L"Saved";
+            reloadProfiles(cur()->name);
+        }
+    }
     g_screen = SUMMARY;
     keepAwake(false);
 }
@@ -1042,6 +1159,15 @@ static void onButton(int id) {
     case B_ROUTES: openRoutes(); return;
     case B_RIDE_ROUTE: startWorkout(false, true); return;
     case B_NEW: openForm(-1); return;
+    case B_SETTINGS: openSettings(); return;
+    case B_SET_SAVE: saveSettings(); return;
+    case B_SYNC: hubPoke(true); g_hubNote = L"Syncing…"; return;
+    case B_BACKFILL: {
+        int n = hubQueueEarlier(g_profiles);
+        g_hubNote = n == 0 ? L"Nothing new to send" : n == 1 ? L"1 earlier ride queued" : num(n) + L" earlier rides queued";
+        if (n) hubPoke(false);
+        return;
+    }
     case B_HISTORY: case B_VIEW: openHistory(); return;
     case B_BACK: case B_DONE: g_screen = HOME; return;
     case B_SAVE: saveForm(); return;
@@ -1127,6 +1253,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         tick((now - last) / 1000.0);
         last = now;
         bikeConnect(bikeNeeded());
+        applyHubList();
         if (updateState() == Update::Installing) PostQuitMessage(0);  // install.cmd /update is waiting for us to go
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -1163,6 +1290,12 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_COMMAND: if (HIWORD(wp) == EN_SETFOCUS) showTouchKeyboard(); return 0;
     case WM_CTLCOLOREDIT: SetTextColor((HDC)wp, cref(FG)); SetBkColor((HDC)wp, cref(PANEL)); return (LRESULT)g_panelBrush;
+    case WM_CTLCOLORSTATIC: SetTextColor((HDC)wp, cref(MUTE)); SetBkColor((HDC)wp, cref(PANEL)); return (LRESULT)g_panelBrush;  // read-only boxes
+    case WM_HUB_PEOPLE:
+        delete g_hubPeople;
+        g_hubPeople = (std::vector<HubPerson>*)lp;
+        applyHubList();
+        return 0;
     case 0x02CC: return 0x00010001;  // WM_TABLET_QUERYSYSTEMGESTURESTATUS: no press-and-hold right-click or flicks
     case WM_KEYDOWN: if (g_sim && wp == VK_SPACE) bikeSimTogglePedal(); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -1215,9 +1348,15 @@ static int shot(wstring name, const wchar_t* file, UINT w, UINT h) {
         }
         reloadProfiles(L"Alex");
     }
-    if (name.compare(0, 4, L"form") == 0) {
+    if (name == L"form-hub") {  // a person from the hub: read-only name, age and weight, no Delete
+        g_profiles[g_sel].hubId = "7";
+        g_profiles[g_sel].onHub = true;
+        openForm(g_sel);
+    } else if (name.compare(0, 4, L"form") == 0) {
         openForm(g_sel);
         g_confirm = name == L"form-confirm";
+    } else if (name == L"settings") {
+        openSettings();
     } else if (name == L"history") {
         openHistory();
     } else if (name == L"home-exit") {
@@ -1305,6 +1444,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         else if (a == L"--shot" && i + 2 < argc) shotArg = i;
     }
     storeInit(dataDir);
+    hubInit(dataDir);
+    for (int i = 1; i < argc; i++)
+        if (wstring(argv[i]) == L"--hub-sync") {
+            int code = hubSyncNow();
+            for (int j = 1; j < argc; j++)
+                if (wstring(argv[j]) == L"--backfill" && code != 1 && hubQueueEarlier(loadProfiles()) > 0) code = hubSyncNow();
+            return code;
+        }
     reloadProfiles(L"");  // always starts on Guest
     if (shotArg) {
         int i = shotArg;
@@ -1336,6 +1483,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Pulse Ride", style, windowed ? CW_USEDEFAULT : 0, windowed ? CW_USEDEFAULT : 0,
                              r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
     EnableMouseInPointer(TRUE);  // mouse and touch both arrive as WM_POINTER messages
+    hubStart(g_hwnd, WM_HUB_PEOPLE);
     SetTimer(g_hwnd, 1, 250, nullptr);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0)) { TranslateMessage(&m); DispatchMessageW(&m); }

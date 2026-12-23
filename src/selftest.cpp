@@ -4,8 +4,12 @@
 #include "route.h"
 #include "store.h"
 #include "update.h"
+#include "json.h"
+#include "record.h"
 #include <stdio.h>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -285,6 +289,115 @@ int main() {
         all = loadProfiles();
         CHECK(all.size() == 5 && all[0].name == L"abe" && all[1].name == L"Cal" && all[2].name == L"Dan" &&
               all[3].name == L"bea" && all[4].name == L"Eve");
+        std::filesystem::remove_all(root);
+    }
+    {   // JSON: the hub's list of people, ids as text or numbers, names per language, and broken replies refused
+        JVal v;
+        CHECK(parseJson("\xEF\xBB\xBF{\"profiles\": [{\"id\": \"7\", \"name\": \"Sam\", \"names\": {\"zh\": \"\\u5c71\\ud83d\\ude00\"}, "
+                        "\"age\": 40, \"weight_kg\": 70.4, \"settings\": {\"bike\": [1, 2, {\"a\": null}]}, \"x\": true}, {\"id\": 9}], "
+                        "\"server_time_ms\": 1.7e12}", v));
+        const JVal& a = v["profiles"];
+        CHECK(a.type == JVal::Arr && a.a.size() == 2 && a.a[0]["id"].text() == "7" && a.a[1]["id"].text() == "9");
+        CHECK(a.a[0]["names"]["zh"].s == "\xE5\xB1\xB1\xF0\x9F\x98\x80" && approx(a.a[0]["weight_kg"].number(), 70.4));
+        CHECK(a.a[0]["missing"].type == JVal::Null && a.a[1]["age"].number(-1) == -1 && approx(v["server_time_ms"].number(), 1.7e12));
+        CHECK(!parseJson("{\"a\": 1,}", v) && !parseJson("[1 2]", v) && !parseJson("\"open", v) && !parseJson("{} x", v));
+        CHECK(jsonQuote("a\"b\\c\n\x01") == "\"a\\\"b\\\\c\\n\\u0001\"");
+        CHECK(jsonNum(12.0, 1) == "12" && jsonNum(0.25, 2) == "0.25" && jsonNum(-0.0001, 1) == "0" && jsonNum(1234.56, 1) == "1234.6");
+        CHECK(cleanDeviceName("Garage Bike #2") == "garage-bike-2" && cleanDeviceName("!!") == "bike" && cleanDeviceName("bike") == "bike");
+        CHECK(rideRecordId("bike", 1764504600000LL) == "ride-bike-1764504600000");
+        std::string r = stampDeviceTime("{\"format\":\"pulse.workout/1\",\"id\":\"ride-bike-1\"}", 42);
+        CHECK(r == "{\"format\":\"pulse.workout/1\",\"id\":\"ride-bike-1\",\"device_time_ms\":42}" && recordId(r) == "ride-bike-1");
+    }
+    {   // a saved ride as a hub record: totals for the main part only, samples for all of it
+        wchar_t tmp[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        std::wstring root = std::wstring(tmp) + L"pulseride-record-selftest";
+        std::filesystem::remove_all(root);
+        storeInit(root);
+        Profile p;
+        p.name = L"Sam";
+        p.age = 40;
+        p.weight = 70;
+        CHECK(saveProfile(p, L""));
+        Workout w;
+        w.age = 40;
+        w.weightKg = 70;
+        w.mainLength = 120;
+        run(w, 60, 80, 150, 120);  // warm-up
+        run(w, 120, 80, 150, 150);  // main, ends by itself
+        run(w, 20, 60, 50, 140);   // cool-down
+        SYSTEMTIME t = { 2026, 11, 0, 30, 7, 10, 0, 0 };
+        std::wstring file;
+        CHECK(saveWorkout(L"Sam", t, L"Preset", L"Hills", w, true, &file) && !file.empty());
+        std::ifstream f(std::filesystem::path(file), std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        RideFile ride;
+        CHECK(parseRideCsv(ss.str(), &ride) && ride.year == 2026 && ride.minute == 10 && ride.mode == "Preset" && ride.program == "Hills");
+        CHECK(ride.simulated && !ride.early && approx(ride.lengthMin, 2) && ride.rows.size() == 200);
+        RecordInfo info;
+        info.device = "bike";
+        info.appVersion = "0.9.0";
+        info.personId = "7";
+        info.personName = "Sam";
+        info.age = 40;
+        info.weightKg = 70;
+        info.startedMs = 1764504600000LL;
+        JVal v;
+        CHECK(parseJson(buildRideRecord(ride, info), v));
+        CHECK(v["format"].s == "pulse.workout/1" && v["id"].s == "ride-bike-1764504600000" && v["activity"].s == "bike");
+        CHECK(v["person"]["id"].s == "7" && v["simulated"].b && v["program"]["kind"].s == "plan" && v["program"]["name"].s == "Hills");
+        CHECK(v["duration_s"].number() == 120 && v["moving_s"].number() == 120 && v["ended"].s == "complete");
+        CHECK(std::fabs(v["distance_m"].number() - 120 * 30 / 3.6) < 1);  // 80 rpm = 30 km/h, main part only
+        CHECK(std::fabs(v["calories_kcal"].number() - kcalPerMin(150, 70) * 2) < 0.1);
+        CHECK(v["hr"]["avg"].number() == 150 && v["hr"]["max_hr"].number() == 180 && v["hr"]["zone_s"].a.size() == 6);
+        CHECK(v["hr"]["zone_s"].a[4].number() == 120);  // 150 of 180 is 83%: zone 4, for the whole main part
+        CHECK(v["bike"]["avg_power_w"].number() == 150 && v["samples"]["rows"].a.size() == 200);
+        CHECK(v["samples"]["rows"].a[0].a[1].number() == 0 && v["samples"]["rows"].a[199].a[1].number() == 2);  // phases
+        info.weightKg = 0;
+        info.age = 0;
+        CHECK(parseJson(buildRideRecord(ride, info), v) && v["calories_kcal"].type == JVal::Null && v["hr"]["zone_s"].type == JVal::Null);
+        CHECK(!parseRideCsv("not,a ride\n", &ride));
+        std::filesystem::remove_all(root);
+    }
+    {   // people from the hub: link by name, add, update, rename, and keep the ones the hub drops
+        wchar_t tmp[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        std::wstring root = std::wstring(tmp) + L"pulseride-hub-selftest";
+        std::filesystem::remove_all(root);
+        storeInit(root);
+        Profile sam, alex;
+        sam.name = L"sam";  // on the tablet before the hub: the same person as the hub's Sam
+        sam.email = L"s@example.com";
+        alex.name = L"Alex";
+        CHECK(saveProfile(sam, L"") && saveProfile(alex, L""));
+        Workout w;
+        run(w, 200, 80, 150);
+        SYSTEMTIME t = { 2026, 11, 0, 29, 7, 10, 0, 0 };
+        CHECK(saveWorkout(L"sam", t, L"Free ride", L"", w));
+        std::vector<HubPerson> hub = { { "7", L"Sam", 40, 70 }, { "9", L"Mei", 12, 40 }, { "11", L"Guest", 0, 0 } };
+        CHECK(applyHubPeople(hub));
+        auto all = loadProfiles();
+        auto find = [&](const wchar_t* n) -> const Profile* {
+            for (auto& p : all) if (p.name == n) return &p;
+            return nullptr;
+        };
+        CHECK(all.size() == 4 && find(L"sam") && find(L"sam")->hubId == "7" && find(L"sam")->fromHub() && find(L"sam")->age == 40);
+        CHECK(find(L"sam")->weight == 70 && find(L"sam")->email == L"s@example.com" && find(L"sam")->workouts == 1);
+        CHECK(find(L"Mei") && find(L"Mei")->hubId == "9" && find(L"Mei")->age == 12 && find(L"Guest (hub)"));
+        CHECK(find(L"Alex") && find(L"Alex")->hubId.empty() && !find(L"Alex")->fromHub());
+        CHECK(!applyHubPeople(hub));  // nothing new
+        hub = { { "7", L"Samuel", 41, 71 }, { "11", L"Guest", 0, 0 } };  // renamed on the hub; Mei removed from it
+        CHECK(applyHubPeople(hub));
+        all = loadProfiles();
+        CHECK(find(L"Samuel") && find(L"Samuel")->hubId == "7" && find(L"Samuel")->age == 41 && find(L"Samuel")->workouts == 1);
+        CHECK(!find(L"sam") && find(L"Mei") && find(L"Mei")->hubId == "9" && !find(L"Mei")->fromHub());
+        hub = { { "7", L"Samuel", 41, 71 }, { "12", L"Alex", 30, 60 } };  // a new hub person named like someone here
+        CHECK(applyHubPeople(hub));
+        all = loadProfiles();
+        CHECK(find(L"Alex") && find(L"Alex")->hubId == "12");  // linked, not doubled
+        CHECK(hubFolderName(L"A/B:C?", "5") == L"A_B_C_" && hubFolderName(L"  ", "5") == L"Person 5");
+        CHECK(hubFolderName(L"guest", "5") == L"Guest (hub)" && hubFolderName(L"Name that is far too long for a tile", "5").size() == 24);
         std::filesystem::remove_all(root);
     }
     {   // auto-update: versions, and GitHub's releases/latest reply (pretty-printed, as the API sends it)

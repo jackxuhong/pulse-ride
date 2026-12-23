@@ -32,12 +32,98 @@ jobs:
           Copy-Item docs\sample-routes\*.gpx build\Routes\
           $names = 'home','home-nobike','home-profiles','home-exit','form','form-confirm','warmup','main','main-alex','paused',
             'cooldown','summary','summary-saved','history','presets','presets-hr','preset-hills','preset-fatburn',
-            'preset-fatburn-alex','summary-preset','routes','route','route-alex','summary-route'
+            'preset-fatburn-alex','summary-preset','routes','route','route-alex','summary-route','settings','form-hub'
           foreach ($n in $names) {
             $data = Join-Path $env:RUNNER_TEMP "shot-$n"
             $p = Start-Process build\pulseride.exe -ArgumentList '--data',$data,'--shot',$n,"shots\$n.png" -PassThru -Wait
             if ($p.ExitCode -ne 0) { throw "$n wasn't drawn: exit code $($p.ExitCode)" }
           }
+
+      # The hub's own code, to check that it would store the rides Pulse Ride sends.
+      - uses: actions/checkout@v5
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          repository: jackxuhong/pulse-hub
+          path: pulse-hub
+
+      # Pulse Ride against a stand-in hub on this machine: people come down and are linked, rides go up once, a ride
+      # waits while the hub is down and goes up when it's back, and a ride the hub already has counts as sent.
+      - name: Talk to a stand-in hub
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        shell: pwsh
+        run: |
+          $hub = Join-Path $env:RUNNER_TEMP 'fakehub'; $data = Join-Path $env:RUNNER_TEMP 'hubdata'
+          New-Item -ItemType Directory -Force $hub, (Join-Path $data 'Sam'), (Join-Path $data 'Alex') | Out-Null
+          Set-Content -Encoding utf8NoBOM (Join-Path $hub 'profiles.json') ('{"profiles": [{"id": "7", "name": "Sam", "names": {"zh": "山姆"}, ' +
+            '"age": 40, "weight_kg": 70, "status": "active"}, {"id": "9", "name": "Mei", "age": 12, "weight_kg": 40.4}], "server_time_ms": 0}')
+          Set-Content -NoNewline -Encoding utf8NoBOM (Join-Path $data 'settings.txt') "hub=http://localhost:8765`ndevice=Bike CI`n"
+          foreach ($who in 'Sam','Alex') { Set-Content -NoNewline -Encoding utf8BOM (Join-Path $data "$who\profile.txt") "age=40`nweight=70`nemail=`n" }
+          function Ride($who, $day) {
+            $l = @("start,2026-11-$day 07:10:00", 'mode,Free ride', 'total_s,215', 'ended,completed', '',
+                   'time_s,phase,cadence_rpm,speed_kmh,power_w,resistance,heart_rate_bpm,distance_km,elevation_m,grade_pct')
+            for ($t = 0; $t -lt 200; $t++) {
+              $ph = if ($t -lt 60) { 'warmup' } elseif ($t -lt 180) { 'main' } else { 'cooldown' }
+              $l += "$t,$ph,80,30.0,150,10,$(120 + [int]($t / 10)),$([math]::Round($t * 30 / 3600, 3)),,"
+            }
+            Set-Content -Encoding utf8BOM (Join-Path $data "$who\2026-11-$($day)_07-10.csv") $l
+          }
+          Ride 'Sam' 28; Ride 'Alex' 28
+          $serve = {
+            param($dir)
+            $seen = @{}; Get-ChildItem $dir -Filter 'ride-*.json' | ForEach-Object { $seen[$_.BaseName] = 1 }
+            $l = [System.Net.HttpListener]::new(); $l.Prefixes.Add('http://localhost:8765/'); $l.Start()
+            while ($true) {
+              $c = $l.GetContext(); $q = $c.Request; $code = 404; $out = '{"error": "not found"}'
+              if ($q.HttpMethod -eq 'GET' -and $q.Url.AbsolutePath -eq '/api/v1/profiles') { $code = 200; $out = Get-Content -Raw (Join-Path $dir 'profiles.json') }
+              elseif ($q.HttpMethod -eq 'POST' -and $q.Url.AbsolutePath -eq '/api/v1/workouts') {
+                $body = [IO.StreamReader]::new($q.InputStream, [Text.Encoding]::UTF8).ReadToEnd()
+                $id = ($body | ConvertFrom-Json).id
+                if ($seen[$id]) { $code = 409; $out = '{"error": "already stored"}' }
+                else { $seen[$id] = 1; $code = 201; $out = '{}'; [IO.File]::WriteAllText((Join-Path $dir "$id.json"), $body) }
+              }
+              $b = [Text.Encoding]::UTF8.GetBytes($out); $c.Response.StatusCode = $code; $c.Response.ContentType = 'application/json'
+              $c.Response.OutputStream.Write($b, 0, $b.Length); $c.Response.Close()
+            }
+          }
+          function Sync([string[]] $more) {
+            $list = @('--data', $data, '--hub-sync'); if ($more) { $list += $more }
+            $p = Start-Process build\pulseride.exe -ArgumentList $list -PassThru -Wait
+            return $p.ExitCode
+          }
+          function Sent { @(Get-ChildItem $hub -Filter 'ride-*.json') }
+          function Waiting { @(Get-ChildItem (Join-Path $data 'Outbox') -Filter '*.json') }
+          $job = Start-Job -ScriptBlock $serve -ArgumentList $hub; Start-Sleep 3
+
+          $code = Sync '--backfill'
+          if ($code -ne 0) { throw "first sync: exit code $code" }
+          if ((Get-Content -Raw (Join-Path $data 'Sam\profile.txt')) -notmatch 'hub_id=7') { throw 'Sam was not linked to the hub' }
+          if ((Get-Content -Raw (Join-Path $data 'Mei\profile.txt')) -notmatch 'hub_id=9') { throw 'Mei was not added from the hub' }
+          if ((Get-Content -Raw (Join-Path $data 'Alex\profile.txt')) -match 'hub_id') { throw 'Alex, kept on the tablet, was linked' }
+          if ((Sent).Count -ne 1) { throw "expected 1 ride on the hub, found $((Sent).Count)" }
+          $r = Get-Content -Raw (Sent)[0].FullName | ConvertFrom-Json
+          if ($r.person.id -ne '7' -or $r.device -ne 'bike-ci' -or $r.duration_s -ne 120 -or -not $r.device_time_ms) { throw "unexpected record: $($r | Select-Object id, person, device, duration_s, device_time_ms | ConvertTo-Json -Compress)" }
+          if ((Waiting).Count -ne 0) { throw 'rides left in the outbox' }
+
+          $code = Sync '--backfill'   # nothing new: sent.txt keeps the ride from going again
+          if ($code -ne 0 -or (Sent).Count -ne 1) { throw "second sync: exit code $code, $((Sent).Count) rides" }
+
+          Stop-Job $job; Remove-Job $job -Force; Start-Sleep 1
+          Ride 'Sam' 29
+          $code = Sync '--backfill'
+          if ($code -ne 2) { throw "with the hub down, expected exit code 2, got $code" }
+          if ((Waiting).Count -ne 1) { throw "expected 1 ride waiting, found $((Waiting).Count)" }
+
+          $job = Start-Job -ScriptBlock $serve -ArgumentList $hub; Start-Sleep 3
+          $code = Sync
+          if ($code -ne 0 -or (Sent).Count -ne 2 -or (Waiting).Count -ne 0) { throw "after the hub came back: exit code $code, $((Sent).Count) rides" }
+
+          Remove-Item (Join-Path $data 'Outbox\sent.txt')   # both go again; the hub answers 409, which counts as sent
+          $code = Sync '--backfill'
+          if ($code -ne 0 -or (Sent).Count -ne 2 -or (Waiting).Count -ne 0) { throw "resending: exit code $code, $((Sent).Count) rides, $((Waiting).Count) waiting" }
+          Stop-Job $job; Remove-Job $job -Force
+
+          node .github\scripts\check-records.mjs pulse-hub (Sent).FullName
+          if ($LASTEXITCODE -ne 0) { throw 'the hub would refuse a record' }
 
       # Installs next to a made-up Echelon Console and checks its data comes along, once, and stays where it was.
       - name: Install over Echelon Console
