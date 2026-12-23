@@ -1,0 +1,93 @@
+# Builds and runs the self-checks on every pull request and push to main, draws every screen, and tries the installer.
+# On a version tag (pushed by bump.cmd + git push --follow-tags) it also makes the zip and publishes a GitHub Release.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # VS 2022, the same compiler as the build PC; a newer image's compiler may not target Windows 8.1.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build, self-check and package
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        shell: cmd
+        run: .\package.cmd
+
+      # Every screen, drawn with a simulated bike, to look at without the tablet. The route screens use a made-up GPX.
+      - name: Draw the screens
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force shots, build\Routes | Out-Null
+          Copy-Item docs\sample-routes\*.gpx build\Routes\
+          $names = 'home','home-nobike','home-profiles','home-exit','form','form-confirm','warmup','main','main-alex','paused',
+            'cooldown','summary','summary-saved','history','presets','presets-hr','preset-hills','preset-fatburn',
+            'preset-fatburn-alex','summary-preset','routes','route','route-alex','summary-route'
+          foreach ($n in $names) {
+            $data = Join-Path $env:RUNNER_TEMP "shot-$n"
+            $p = Start-Process build\pulseride.exe -ArgumentList '--data',$data,'--shot',$n,"shots\$n.png" -PassThru -Wait
+            if ($p.ExitCode -ne 0) { throw "$n wasn't drawn: exit code $($p.ExitCode)" }
+          }
+
+      # Installs next to a made-up Echelon Console and checks its data comes along, once, and stays where it was.
+      - name: Install over Echelon Console
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        shell: pwsh
+        run: |
+          $prog = Join-Path $env:LOCALAPPDATA 'Programs'
+          $old = Join-Path $prog 'Echelon Console'
+          $new = Join-Path $prog 'PulseRide'
+          $ride = "start,2026-11-30 07:10:00`nmode,Free ride`ntotal_s,1260`n`ntime_s,phase,cadence_rpm`n0,main,80`n"
+          New-Item -ItemType Directory -Force (Join-Path $old 'Data\Sam'), (Join-Path $old 'Routes') | Out-Null
+          Set-Content -NoNewline -Encoding utf8BOM (Join-Path $old 'Data\Sam\profile.txt') "age=40`nweight=70`nemail=`n"
+          Set-Content -NoNewline -Encoding utf8BOM (Join-Path $old 'Data\Sam\2026-11-30_07-10.csv') $ride
+          Copy-Item docs\sample-routes\sample-hills.gpx (Join-Path $old 'Routes\')
+          $setup = (Resolve-Path 'dist\PulseRide-*\install.cmd').Path
+          function Install {
+            $p = Start-Process cmd -ArgumentList '/c',"`"$setup`" /update <nul" -PassThru -Wait:$false
+            if (-not $p.WaitForExit(60000)) { throw 'install.cmd did not finish' }
+            if ($p.ExitCode -ne 0) { throw "install.cmd failed: $($p.ExitCode)" }
+            Start-Sleep 5
+            if (-not (Get-Process pulseride -ErrorAction SilentlyContinue)) { throw "the app didn't stay open after installing" }
+            Stop-Process -Name pulseride; Start-Sleep 1
+          }
+          Install
+          if ((Get-Content -Raw (Join-Path $new 'Data\Sam\profile.txt')) -notmatch 'age=40') { throw 'the profile was not copied' }
+          if (-not (Test-Path (Join-Path $new 'Data\Sam\2026-11-30_07-10.csv'))) { throw 'the workout was not copied' }
+          if (-not (Test-Path (Join-Path $new 'Routes\sample-hills.gpx'))) { throw 'the routes were not copied' }
+          if (-not (Test-Path (Join-Path $old 'Data\Sam\2026-11-30_07-10.csv'))) { throw "Echelon Console's own data was changed" }
+          # Changes made in Pulse Ride must survive an upgrade, and Echelon Console's data must not be copied over them.
+          Set-Content -NoNewline -Encoding utf8BOM (Join-Path $new 'Data\Sam\profile.txt') "age=41`nweight=70`nemail=`n"
+          Set-Content -NoNewline -Encoding utf8BOM (Join-Path $new 'Data\Sam\2026-12-01_07-10.csv') $ride
+          Install
+          if ((Get-Content -Raw (Join-Path $new 'Data\Sam\profile.txt')) -notmatch 'age=41') { throw 'an upgrade copied the old data again' }
+          if (-not (Test-Path (Join-Path $new 'Data\Sam\2026-12-01_07-10.csv'))) { throw 'an upgrade lost data' }
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          name: pulse-ride
+          path: |
+            dist/*.zip
+            shots/*.png
+
+      - name: Package and release
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        shell: cmd
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The zip is named from VERSION, so a tag that doesn't match VERSION fails here instead of releasing the wrong build.
+        run: |
+          call .\package.cmd || exit /b 1
+          set "V=%GITHUB_REF_NAME:~1%"
+          gh release create %GITHUB_REF_NAME% dist\PulseRide-%V%.zip --title "Pulse Ride %V%" --generate-notes
