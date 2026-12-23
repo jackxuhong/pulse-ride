@@ -343,6 +343,7 @@ int main() {
         std::ifstream f(std::filesystem::path(file), std::ios::binary);
         std::stringstream ss;
         ss << f.rdbuf();
+        f.close();  // so the folder can be removed at the end
         RideFile ride;
         CHECK(parseRideCsv(ss.str(), &ride) && ride.year == 2026 && ride.minute == 10 && ride.mode == "Preset" && ride.program == "Hills");
         CHECK(ride.simulated && !ride.early && approx(ride.lengthMin, 2) && ride.rows.size() == 200);

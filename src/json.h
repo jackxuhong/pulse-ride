@@ -58,6 +58,7 @@ public:
     explicit JParser(const std::string& t) : s(t) {}
     // False if the text isn't one complete JSON value.
     bool parse(JVal& out) {
+        out = JVal();
         p = 0;
         if (s.size() >= 3 && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) p = 3;
         if (!value(out, 0)) return false;
