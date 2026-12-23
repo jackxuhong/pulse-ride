@@ -2,7 +2,8 @@
 
 The exercise bike app of the Pulse family: one small native exe (C++17, Win32, Direct2D, Win32 Bluetooth LE) for a
 Windows 8.1 touch tablet with a slow 32-bit Atom. Ported from [Echelon Console](https://github.com/jackxuhong/echelon_win)
-with its history. See [README.md](README.md) for what it does. **The link to Pulse Hub isn't built yet.**
+with its history. See [README.md](README.md) for what it does. It has the Pulse Hub link (people, rides); live data
+over MQTT isn't built yet.
 
 ## Shared documents
 
@@ -28,7 +29,10 @@ Keep it that way:
 
 - `src/workout.h`: rides, presets, heart-rate steering, power, speed and calories; no Windows calls.
 - `src/bike.cpp`: the bike and the heart-rate strap over Bluetooth LE, and the `--sim` bike.
-- `src/route.cpp`: GPX routes. `src/store.cpp`: profiles and rides in `Data\`, as text files.
+- `src/route.cpp`: GPX routes. `src/store.cpp`: profiles and rides in `Data\`, as text files, and linking people to
+  the hub's list.
+- `src/record.cpp`: a saved ride as a `pulse.workout/1` record. `src/json.h`: JSON. Neither calls Windows.
+- `src/hub.cpp`: the hub link: settings, people, outbox, a background thread, and `--hub-sync`.
 - `src/main.cpp`: screens and touch. `src/update.cpp`: updates from this repo's GitHub Releases.
 - `src/selftest.cpp`: the checks. `installer/`, `package.cmd`, `bump.cmd`: see [docs/RELEASING.md](docs/RELEASING.md).
 
@@ -42,8 +46,9 @@ package.cmd    the same, then makes the zip in dist\
 ```
 
 On another system, push to `main` or open a pull request: CI builds it, runs the checks, draws every screen with a
-simulated bike, tries the installer over a made-up Echelon Console, and attaches the zip and the pictures as
-**pulse-ride**. Look at the pictures after changing a screen.
+simulated bike, syncs with a stand-in hub and checks each record with Pulse Hub's own code, tries the installer over a
+made-up Echelon Console, and attaches the zip and the pictures as **pulse-ride**. Look at the pictures after changing a
+screen. A change to the record must still pass `.github/scripts/check-records.mjs`.
 
 ## Rules for changes
 
