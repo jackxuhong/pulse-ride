@@ -45,8 +45,8 @@ the tablet yet. Same stack as [Pulse Timer](https://github.com/jackxuhong/pulse-
 - **Presets** of 20 to 45 minutes: **Hills**, **Intervals** and **Pyramid** set the resistance; **Fat burn** and
   **Cardio** steer it to hold your heart rate in a band.
 - **Routes** from GPX files with elevation: the resistance follows the road ahead, for the rider's weight.
-- **Warm-up and cool-down** of a minute each around every ride, left out of the main part; auto-pause when you stop
-  pedalling.
+- **Warm-up and cool-down** of a minute each around every ride (a preset's or route's length counts only the main
+  part); auto-pause when you stop pedalling.
 - **People:** "Who's riding?" tiles on the home screen, Guest built in; name, age, weight and email per person.
 - **History** per person: every ride, with a chart of power, heart rate and, for routes, elevation.
 - **Updates** from this repo's GitHub Releases, checked against their SHA-256.
