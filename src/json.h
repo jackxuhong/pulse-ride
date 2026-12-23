@@ -24,6 +24,11 @@ struct JVal {
                 if (m.first == key) return m.second;
         return none;
     }
+    // An element of an array, or a null value past its end.
+    const JVal& at(size_t i) const {
+        static const JVal none;
+        return type == Arr && i < a.size() ? a[i] : none;
+    }
     bool isNum() const { return type == Num; }
     bool isStr() const { return type == Str; }
     // A number given as a number or as digits in a string; `def` otherwise.
@@ -40,9 +45,9 @@ struct JVal {
     std::string text() const {
         if (type == Str) return s;
         if (type == Num && n == std::floor(n) && std::fabs(n) < 1e15) {
-            char b[32];
-            snprintf(b, sizeof b, "%.0f", n);
-            return b;
+            char buf[32];
+            snprintf(buf, sizeof buf, "%.0f", n);
+            return buf;
         }
         return "";
     }

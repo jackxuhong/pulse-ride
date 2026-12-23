@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <exception>
 
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
@@ -19,6 +20,12 @@ static void run(Workout& w, double secs, double cadence, double power, int hr = 
 }
 
 int main() {
+    setvbuf(stdout, nullptr, _IONBF, 0);  // nothing lost if a check crashes
+    SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* e) -> LONG {
+        printf("crashed: exception 0x%08lx\n", (unsigned long)e->ExceptionRecord->ExceptionCode);
+        return EXCEPTION_EXECUTE_HANDLER;
+    });
+    std::set_terminate([] { printf("crashed: an uncaught C++ exception\n"); abort(); });
     {   // heart-rate packets: 8-bit, 16-bit (flag bit 0), too short
         const unsigned char a[] = { 0x00, 72 }, b[] = { 0x01, 0x2C, 0x01 }, c[] = { 0x16, 150, 0x10, 0x03 };
         CHECK(parseHeartRate(a, 2) == 72 && parseHeartRate(b, 3) == 300 && parseHeartRate(c, 4) == 150);
@@ -291,15 +298,16 @@ int main() {
               all[3].name == L"bea" && all[4].name == L"Eve");
         std::filesystem::remove_all(root);
     }
+    printf("checking the hub link\n");
     {   // JSON: the hub's list of people, ids as text or numbers, names per language, and broken replies refused
         JVal v;
         CHECK(parseJson("\xEF\xBB\xBF{\"profiles\": [{\"id\": \"7\", \"name\": \"Sam\", \"names\": {\"zh\": \"\\u5c71\\ud83d\\ude00\"}, "
                         "\"age\": 40, \"weight_kg\": 70.4, \"settings\": {\"bike\": [1, 2, {\"a\": null}]}, \"x\": true}, {\"id\": 9}], "
                         "\"server_time_ms\": 1.7e12}", v));
         const JVal& a = v["profiles"];
-        CHECK(a.type == JVal::Arr && a.a.size() == 2 && a.a[0]["id"].text() == "7" && a.a[1]["id"].text() == "9");
-        CHECK(a.a[0]["names"]["zh"].s == "\xE5\xB1\xB1\xF0\x9F\x98\x80" && approx(a.a[0]["weight_kg"].number(), 70.4));
-        CHECK(a.a[0]["missing"].type == JVal::Null && a.a[1]["age"].number(-1) == -1 && approx(v["server_time_ms"].number(), 1.7e12));
+        CHECK(a.type == JVal::Arr && a.a.size() == 2 && a.at(0)["id"].text() == "7" && a.at(1)["id"].text() == "9");
+        CHECK(a.at(0)["names"]["zh"].s == "\xE5\xB1\xB1\xF0\x9F\x98\x80" && approx(a.at(0)["weight_kg"].number(), 70.4));
+        CHECK(a.at(0)["missing"].type == JVal::Null && a.at(1)["age"].number(-1) == -1 && approx(v["server_time_ms"].number(), 1.7e12));
         CHECK(!parseJson("{\"a\": 1,}", v) && !parseJson("[1 2]", v) && !parseJson("\"open", v) && !parseJson("{} x", v));
         CHECK(jsonQuote("a\"b\\c\n\x01") == "\"a\\\"b\\\\c\\n\\u0001\"");
         CHECK(jsonNum(12.0, 1) == "12" && jsonNum(0.25, 2) == "0.25" && jsonNum(-0.0001, 1) == "0" && jsonNum(1234.56, 1) == "1234.6");
@@ -308,6 +316,7 @@ int main() {
         std::string r = stampDeviceTime("{\"format\":\"pulse.workout/1\",\"id\":\"ride-bike-1\"}", 42);
         CHECK(r == "{\"format\":\"pulse.workout/1\",\"id\":\"ride-bike-1\",\"device_time_ms\":42}" && recordId(r) == "ride-bike-1");
     }
+    printf("checking ride records\n");
     {   // a saved ride as a hub record: totals for the main part only, samples for all of it
         wchar_t tmp[MAX_PATH];
         GetTempPathW(MAX_PATH, tmp);
@@ -351,15 +360,16 @@ int main() {
         CHECK(std::fabs(v["distance_m"].number() - 120 * 30 / 3.6) < 1);  // 80 rpm = 30 km/h, main part only
         CHECK(std::fabs(v["calories_kcal"].number() - kcalPerMin(150, 70) * 2) < 0.1);
         CHECK(v["hr"]["avg"].number() == 150 && v["hr"]["max_hr"].number() == 180 && v["hr"]["zone_s"].a.size() == 6);
-        CHECK(v["hr"]["zone_s"].a[4].number() == 120);  // 150 of 180 is 83%: zone 4, for the whole main part
+        CHECK(v["hr"]["zone_s"].at(4).number() == 120);  // 150 of 180 is 83%: zone 4, for the whole main part
         CHECK(v["bike"]["avg_power_w"].number() == 150 && v["samples"]["rows"].a.size() == 200);
-        CHECK(v["samples"]["rows"].a[0].a[1].number() == 0 && v["samples"]["rows"].a[199].a[1].number() == 2);  // phases
+        CHECK(v["samples"]["rows"].at(0).at(1).number() == 0 && v["samples"]["rows"].at(199).at(1).number() == 2);  // phases
         info.weightKg = 0;
         info.age = 0;
         CHECK(parseJson(buildRideRecord(ride, info), v) && v["calories_kcal"].type == JVal::Null && v["hr"]["zone_s"].type == JVal::Null);
         CHECK(!parseRideCsv("not,a ride\n", &ride));
         std::filesystem::remove_all(root);
     }
+    printf("checking people from the hub\n");
     {   // people from the hub: link by name, add, update, rename, and keep the ones the hub drops
         wchar_t tmp[MAX_PATH];
         GetTempPathW(MAX_PATH, tmp);
