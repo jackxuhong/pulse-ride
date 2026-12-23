@@ -19,12 +19,14 @@ static void run(Workout& w, double secs, double cadence, double power, int hr = 
     for (int i = 0; i < (int)(secs * 4 + 0.5); i++) w.tick(0.25, cadence, power, 0, hr);
 }
 
+static LONG WINAPI onCrash(EXCEPTION_POINTERS* e) {
+    printf("crashed: exception 0x%08lx\n", (unsigned long)e->ExceptionRecord->ExceptionCode);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);  // nothing lost if a check crashes
-    SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* e) -> LONG {
-        printf("crashed: exception 0x%08lx\n", (unsigned long)e->ExceptionRecord->ExceptionCode);
-        return EXCEPTION_EXECUTE_HANDLER;
-    });
+    SetUnhandledExceptionFilter(onCrash);
     std::set_terminate([] { printf("crashed: an uncaught C++ exception\n"); abort(); });
     {   // heart-rate packets: 8-bit, 16-bit (flag bit 0), too short
         const unsigned char a[] = { 0x00, 72 }, b[] = { 0x01, 0x2C, 0x01 }, c[] = { 0x16, 150, 0x10, 0x03 };
