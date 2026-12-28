@@ -1431,12 +1431,15 @@ static int shot(wstring name, const wchar_t* file, UINT w, UINT h) {
         g_confirm = name == L"form-confirm";
     } else if (name == L"settings") {
         openSettings();
-    } else if (name == L"settings-sync") {  // Sync now with no hub there: fails if it never ends
+    } else if (name == L"settings-sync") {  // Sync now with no hub there: fails if it never ends or says it worked
         hubStart(nullptr, WM_HUB_PEOPLE);
         openSettings();
-        onButton(B_SYNC);
-        for (int i = 0; i < 300 && hubBusy(); i++) Sleep(100);
-        if (hubBusy()) return 1;
+        for (bool people : { true, false }) {  // the second one, with no list due and nothing to send, must not say Reached
+            if (people) onButton(B_SYNC);
+            else hubPoke(false);
+            for (int i = 0; i < 300 && hubBusy(); i++) Sleep(100);
+            if (hubBusy() || hubStatus() != HubStatus::Unreachable) return 1;
+        }
     } else if (name.compare(0, 4, L"link") == 0) {  // made-up people from the hub, one of them Alex under another name
         for (const wchar_t* n : { L"Alexandra", L"Mei", L"Samuel" }) {
             Profile p;

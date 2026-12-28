@@ -352,7 +352,8 @@ static DWORD WINAPI hubThread(LPVOID) {
     for (;;) {
         ULONGLONG now = GetTickCount64();
         int asked = g_asked;  // one asked for from here on gets the next round
-        bool profiles = g_wantProfiles.exchange(false) || !lastProfiles || now - lastProfiles >= kProfilesEvery;
+        // Until the hub has answered, always ask for the people: a round that asks nothing can't tell whether it's there.
+        bool profiles = g_wantProfiles.exchange(false) || !lastProfiles || now - lastProfiles >= kProfilesEvery || g_status != HubStatus::Ok;
         std::vector<HubPerson>* people;
         syncOnce(profiles, &people);
         g_done = asked;
