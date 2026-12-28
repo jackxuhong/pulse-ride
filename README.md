@@ -118,7 +118,8 @@ and the [API](https://github.com/jackxuhong/pulse-home/blob/main/architecture/ap
   **Send earlier rides**.
 - **People** come from the hub (`GET /api/v1/profiles`) at start and every 10 minutes, and are kept in `Data\` so the
   bike works offline. A person already on the tablet becomes the hub person with the same name, rides and all. Name,
-  age and weight then come from the hub. Guest, and people kept on the tablet only, never sync.
+  age and weight then come from the hub. Someone with another name on the tablet is linked with Settings →
+  **Link people**, which moves their rides to the hub person. Guest, and people kept on the tablet only, never sync.
 - **Rides** of hub people are saved as CSV first, then sent (`POST /api/v1/workouts`) as `pulse.workout/1` records from
   `Data\Outbox\`, oldest first: after each ride, at start and every minute. The totals cover the main part; the
   per-second samples cover the whole ride. **Send earlier rides** queues the rides already on the tablet; each ride's id

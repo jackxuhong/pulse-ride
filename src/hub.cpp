@@ -27,6 +27,7 @@ static std::atomic<HubStatus> g_status{ HubStatus::NotSet };
 static std::atomic<int> g_waiting{ 0 }, g_refused{ 0 }, g_people{ -1 };
 static HANDLE g_wake;
 static std::atomic<bool> g_wantProfiles{ true };
+static std::atomic<int> g_asked{ 0 }, g_done{ 0 };  // syncs asked for, and how many of those have finished
 static HWND g_notify;
 static UINT g_msg;
 
@@ -350,9 +351,12 @@ static DWORD WINAPI hubThread(LPVOID) {
     ULONGLONG lastProfiles = 0;
     for (;;) {
         ULONGLONG now = GetTickCount64();
-        bool profiles = g_wantProfiles.exchange(false) || !lastProfiles || now - lastProfiles >= kProfilesEvery;
+        int asked = g_asked;  // one asked for from here on gets the next round
+        // Until the hub has answered, always ask for the people: a round that asks nothing can't tell whether it's there.
+        bool profiles = g_wantProfiles.exchange(false) || !lastProfiles || now - lastProfiles >= kProfilesEvery || g_status != HubStatus::Ok;
         std::vector<HubPerson>* people;
         syncOnce(profiles, &people);
+        g_done = asked;
         if (profiles) lastProfiles = now;
         if (people && !PostMessageW(g_notify, g_msg, 0, (LPARAM)people)) delete people;
         WaitForSingleObject(g_wake, kSendEvery);
@@ -369,9 +373,11 @@ void hubStart(HWND notify, UINT msg) {
 
 void hubPoke(bool profilesToo) {
     if (profilesToo) g_wantProfiles = true;
+    g_asked++;
     if (g_wake) SetEvent(g_wake);
 }
 
+bool hubBusy() { return g_done < g_asked; }
 HubStatus hubStatus() { return g_status; }
 wstring hubError() { std::lock_guard<std::mutex> l(g_m); return g_err; }
 int hubWaiting() { return g_waiting; }

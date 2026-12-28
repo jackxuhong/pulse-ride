@@ -409,6 +409,21 @@ int main() {
         CHECK(applyHubPeople(hub));
         all = loadProfiles();
         CHECK(find(L"Alex") && find(L"Alex")->hubId == "12");  // linked, not doubled
+        // someone here is a hub person under another name: their rides move, and none is overwritten
+        Profile al;
+        al.name = L"Al";
+        al.email = L"al@example.com";
+        CHECK(saveProfile(al, L"") && saveWorkout(L"Al", t, L"Free ride", L"", w));
+        SYSTEMTIME t2 = t;
+        t2.wDay = 30;
+        CHECK(saveWorkout(L"Al", t2, L"Free ride", L"", w));
+        all = loadProfiles();
+        CHECK(linkProfile(*find(L"Samuel"), *find(L"Alex")) == -1 && linkProfile(*find(L"Al"), *find(L"Mei")) == -1);  // only from here to the hub's
+        CHECK(linkProfile(*find(L"Al"), *find(L"Samuel")) == 2);  // Samuel has a ride in the same minute as the first
+        all = loadProfiles();
+        CHECK(!find(L"Al") && find(L"Samuel")->workouts == 3 && find(L"Samuel")->hubId == "7" && find(L"Samuel")->email == L"s@example.com");
+        CHECK(listWorkouts(L"Samuel").size() == 3 && !std::filesystem::exists(root + L"\\Al"));
+        CHECK(!applyHubPeople(hub));  // and the hub's next list doesn't bring them back
         CHECK(hubFolderName(L"A/B:C?", "5") == L"A_B_C_" && hubFolderName(L"  ", "5") == L"Person 5");
         CHECK(hubFolderName(L"guest", "5") == L"Guest (hub)" && hubFolderName(L"Name that is far too long for a tile", "5").size() == 24);
         std::filesystem::remove_all(root);
