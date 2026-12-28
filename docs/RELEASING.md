@@ -128,7 +128,10 @@ shows **"Update available"**:
 - **Upgrade** downloads the zip and checks it against the SHA-256 checksum GitHub publishes for it. The app then
   closes, a small window installs the new version (keeping `Data` and `Routes`, with no questions), and the new
   version starts.
-- **Ignore** hides it until the app next starts.
+- **Ignore** hides it until the app next starts, or until you check again.
+
+To check without restarting the app, tap **Check for updates** at the bottom of Settings. It says "You have the latest
+version" or "Couldn't check", or shows the same **"Update available"** offer.
 
 The check needs Wi-Fi when the app starts. Without it, or if GitHub can't be reached, nothing is shown. Only an
 installed copy checks; one run from `build\` doesn't. Pulse Ride only looks at this repo's releases, so Echelon Console

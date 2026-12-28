@@ -64,7 +64,7 @@ static float g_alpha = 1, g_scale = 1, g_ox = 0, g_oy = 0;
 enum Screen { HOME, RIDE, SUMMARY, FORM, HISTORY, PRESETS, ROUTES, SETTINGS, LINK_PEOPLE };
 enum Btn { B_NONE, B_EXIT, B_FREE, B_SKIP, B_PAUSE, B_END, B_MINUS, B_PLUS, B_DONE, B_NEW, B_HISTORY, B_SAVE, B_CANCEL,
            B_DELETE, B_DEL_YES, B_DEL_NO, B_VIEW, B_BACK, B_PRESETS, B_START, B_EXIT_YES, B_EXIT_NO, B_ROUTES, B_RIDE_ROUTE,
-           B_UPD_YES, B_UPD_NO, B_SETTINGS, B_SET_SAVE, B_SYNC, B_BACKFILL,
+           B_UPD_YES, B_UPD_NO, B_UPD_CHECK, B_SETTINGS, B_SET_SAVE, B_SYNC, B_BACKFILL,
            B_LINK, B_LINK_BACK, B_LINK_YES, B_LINK_NO,
            B_PROFILE = 100,  // + 0 for Guest, + 1 + index for a profile
            B_EDIT = 200,     // + profile index
@@ -98,7 +98,9 @@ static wstring g_formErr;
 static int g_formErrField = -1;
 static bool g_confirm;
 static bool g_confirmExit;  // home screen's Exit asks first
-static bool g_updateIgnored;  // Ignore hides the update offer until the next start
+static bool g_updateIgnored;  // Ignore hides the update offer until the next start, or the next Check for updates
+static wstring g_exeDir;
+static bool g_installed = true;  // only an installed copy can update itself
 
 // Pulse Hub
 static const UINT WM_HUB_PEOPLE = WM_APP + 1;  // lParam: std::vector<HubPerson>* from hub.cpp's thread
@@ -372,6 +374,20 @@ static int programWant() {
     return std::clamp(programLevel(g_prog, g_wk.mainMoving, g_len) + g_offset, 1, 32);
 }
 
+// The update offer and its progress, over the home screen and Settings. True while it's up. Draw it last.
+static bool updateDialog() {
+    Update u = updateState();
+    if (u == Update::Available && !g_updateIgnored)
+        dialog(L"Update available", L"Version " + updateVersion() + L" is ready to install. You have " APP_VERSION L".",
+               B_UPD_NO, B_UPD_YES, L"Upgrade", ST_ACCENT, L"Ignore");
+    else if (u == Update::Failed && !g_updateIgnored)
+        dialog(L"Update failed", updateError(), B_UPD_NO, B_UPD_YES, L"Try again", ST_ACCENT, L"Ignore");
+    else if (u == Update::Downloading || u == Update::Installing)
+        dialog(L"Updating to " + updateVersion() + L"…", L"The app restarts by itself when it's done.", B_NONE, B_NONE, L"", 0);
+    else return false;
+    return true;
+}
+
 // ---- screens
 static void drawHome() {
     float right = barButton(B_EXIT, L"Exit");
@@ -436,15 +452,8 @@ static void drawHome() {
         text(modes[i].sub, rc(r.left + 27, r.bottom - 64, r.right - 27, r.bottom - 30), 20, modes[i].enabled ? MUTE : FG);
         g_alpha = a;
     }
-    Update u = updateState();
     if (g_confirmExit) dialog(L"Exit Pulse Ride?", L"This closes the app and goes back to Windows.", B_EXIT_NO, B_EXIT_YES, L"Exit", ST_ACCENT);
-    else if (u == Update::Available && !g_updateIgnored)
-        dialog(L"Update available", L"Version " + updateVersion() + L" is ready to install. You have " APP_VERSION L".",
-               B_UPD_NO, B_UPD_YES, L"Upgrade", ST_ACCENT, L"Ignore");
-    else if (u == Update::Failed && !g_updateIgnored)
-        dialog(L"Update failed", updateError(), B_UPD_NO, B_UPD_YES, L"Try again", ST_ACCENT, L"Ignore");
-    else if (u == Update::Downloading || u == Update::Installing)
-        dialog(L"Updating to " + updateVersion() + L"…", L"The app restarts by itself when it's done.", B_NONE, B_NONE, L"", 0);
+    else updateDialog();
 }
 
 static void drawRide() {
@@ -661,6 +670,7 @@ static void drawForm() {
 }
 
 // Settings: the hub's address and this bike's name in two text boxes, then how the link is doing.
+static void showEdits(bool on);
 static void drawSettings() {
     topBar(L"Settings", -1, 0, false);
     float x = W - 27, y0 = BAR / 2 - 30, y1 = BAR / 2 + 30;
@@ -702,6 +712,20 @@ static void drawSettings() {
     if (g_hubNote == kSyncing && !hubBusy()) g_hubNote = hubStatus() == HubStatus::Ok ? L"Synced" : L"Couldn't sync";
     button(B_LINK, rc(p.left + 668, p.bottom - 96, p.left + 928, p.bottom - 28), L"Link people", ST_NORMAL, on);
     text(g_hubNote, rc(p.left + 952, p.bottom - 96, p.right - 28, p.bottom - 28), 22, FG);
+
+    Update u = updateState();
+    if (g_installed) button(B_UPD_CHECK, rc(p.left, p.bottom + 28, p.left + 300, p.bottom + 96), L"Check for updates", ST_NORMAL, u != Update::Checking);
+    text(u == Update::Checking      ? wstring(L"Checking…")
+         : u == Update::UpToDate    ? L"You have the latest version, " APP_VERSION
+         : u == Update::CheckFailed ? L"Couldn't check. Is the Wi-Fi on?"
+         : u == Update::Available   ? L"Version " + updateVersion() + L" is ready to install. You have " APP_VERSION
+                                    : L"Pulse Ride " APP_VERSION,
+         rc(p.left + (g_installed ? 324 : 0), p.bottom + 28, p.right, p.bottom + 96), 22, MUTE);
+    // The text boxes are windows of their own, so they'd show on top of the dialog.
+    static bool hidden;
+    bool up = updateDialog();
+    if (up != hidden || up) showEdits(!up);
+    hidden = up;
 }
 
 // Link people: someone kept on this tablet on the left, who they are on the hub on the right.
@@ -1222,6 +1246,7 @@ static void onButton(int id) {
     case B_EXIT_YES: PostQuitMessage(0); return;
     case B_UPD_YES: updateInstall(); return;
     case B_UPD_NO: g_updateIgnored = true; return;
+    case B_UPD_CHECK: g_updateIgnored = false; hideTouchKeyboard(); updateCheck(g_exeDir, false); return;
     case B_FREE: startWorkout(false); return;
     case B_PRESETS: g_screen = PRESETS; return;
     case B_START: startWorkout(true); return;
@@ -1561,7 +1586,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return 0;
     }
     bikeStart(g_sim);
-    updateCheck(exeDir);
+    g_exeDir = exeDir;
+    g_installed = updateCheck(exeDir);
 
     WNDCLASSW wc = {};
     wc.lpfnWndProc = wndProc;

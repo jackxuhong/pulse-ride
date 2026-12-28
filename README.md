@@ -52,7 +52,8 @@ the tablet yet. Same stack as [Pulse Timer](https://github.com/jackxuhong/pulse-
 - **History** per person: every ride, with a chart of power, heart rate and, for routes, elevation.
 - **Pulse Hub:** people come from the hub, and their rides are sent to it after each ride, or later if it can't be
   reached. See below.
-- **Updates** from this repo's GitHub Releases, checked against their SHA-256.
+- **Updates** from this repo's GitHub Releases, checked against their SHA-256: offered when the app starts, or with
+  **Check for updates** in Settings.
 
 ## Why
 
