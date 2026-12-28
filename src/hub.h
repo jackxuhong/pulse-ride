@@ -31,6 +31,7 @@ bool hubSaveSettings(HubSettings s);  // cleans the device name, writes settings
 // std::vector<HubPerson>* in lParam that the receiver deletes; apply it with applyHubPeople from the UI thread.
 void hubStart(HWND notify, UINT msg);
 void hubPoke(bool profilesToo);  // sync now instead of at the next minute
+bool hubBusy();                  // a sync asked for with hubPoke hasn't finished yet
 
 HubStatus hubStatus();
 std::wstring hubError();  // why it last couldn't reach the hub, in a few words

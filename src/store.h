@@ -40,6 +40,9 @@ std::vector<Profile> loadProfiles();  // sorted by name
 std::wstring checkProfile(const Profile& p, const std::wstring& oldName, const std::vector<Profile>& all, int* field);
 bool saveProfile(const Profile& p, const std::wstring& oldName);  // renames the folder if the name changed
 bool deleteProfile(const std::wstring& name);                     // and all its workouts
+// Someone kept on this tablet is the hub person `to` under another name: moves their rides there and removes them here.
+// Returns the number of rides moved, or -1 if something couldn't be moved; what's left stays, so it can be tried again.
+int linkProfile(const Profile& from, Profile to);
 // mode: "Free ride", "Preset" or "Route"; program: the preset's or route's name, or empty. simulated: ridden on the
 // --sim bike, so never sent to the hub. *path, if given, gets the new file's full path.
 bool saveWorkout(const std::wstring& profile, const SYSTEMTIME& start, const wchar_t* mode, const wchar_t* program, const Workout& w,

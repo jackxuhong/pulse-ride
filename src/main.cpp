@@ -6,7 +6,8 @@
 //   --hub-sync        sync with Pulse Hub once (people, then waiting rides) and exit; with --backfill, also queue the
 //                     earlier rides of the hub people. Exit code 0 sent, 1 no hub set, 2 can't reach it, 3 rides left
 //   --shot NAME FILE [W H]  draw one screen to a PNG and exit. NAME: home, home-nobike, home-profiles, home-exit, form,
-//                     form-confirm, form-hub, settings, warmup, main, paused, cooldown, summary, summary-saved, history, presets,
+//                     form-confirm, form-hub, settings, settings-sync, link, link-confirm, warmup, main,
+//                     paused, cooldown, summary, summary-saved, history, presets,
 //                     presets-hr, preset-hills, preset-fatburn, summary-preset, routes, route, summary-route (these use
 //                     the GPX files in Routes\); add -alex to a workout one to ride as
 //                     the sample profile (age and weight set)
@@ -60,14 +61,17 @@ static std::map<unsigned long long, ComPtr<IDWriteTextFormat>> g_fmts;
 static float g_alpha = 1, g_scale = 1, g_ox = 0, g_oy = 0;
 
 // ---- app state
-enum Screen { HOME, RIDE, SUMMARY, FORM, HISTORY, PRESETS, ROUTES, SETTINGS };
+enum Screen { HOME, RIDE, SUMMARY, FORM, HISTORY, PRESETS, ROUTES, SETTINGS, LINK_PEOPLE };
 enum Btn { B_NONE, B_EXIT, B_FREE, B_SKIP, B_PAUSE, B_END, B_MINUS, B_PLUS, B_DONE, B_NEW, B_HISTORY, B_SAVE, B_CANCEL,
            B_DELETE, B_DEL_YES, B_DEL_NO, B_VIEW, B_BACK, B_PRESETS, B_START, B_EXIT_YES, B_EXIT_NO, B_ROUTES, B_RIDE_ROUTE,
            B_UPD_YES, B_UPD_NO, B_SETTINGS, B_SET_SAVE, B_SYNC, B_BACKFILL,
+           B_LINK, B_LINK_BACK, B_LINK_YES, B_LINK_NO,
            B_PROFILE = 100,  // + 0 for Guest, + 1 + index for a profile
            B_EDIT = 200,     // + profile index
            B_PROG = 300,     // + Program
            B_LEN = 400,      // + index into kLengths
+           B_LFROM = 500,    // + profile index: someone on this tablet to link
+           B_LTO = 600,      // + profile index: who they are on the hub
            B_ROW = 1000,     // + history row
            B_RROW = 2000 };  // + route row
 struct Hit { D2D1_RECT_F r; int id; };
@@ -100,6 +104,9 @@ static bool g_updateIgnored;  // Ignore hides the update offer until the next st
 static const UINT WM_HUB_PEOPLE = WM_APP + 1;  // lParam: std::vector<HubPerson>* from hub.cpp's thread
 static std::vector<HubPerson>* g_hubPeople;    // the newest list, applied once the home screen is showing
 static wstring g_hubNote;                      // the result of Send earlier rides, on Settings
+static const wchar_t* kSyncing = L"Syncing…";    // that note, until the sync is over
+static int g_linkFrom = -1, g_linkTo = -1;     // Link people: profile indexes; both set = asking to confirm
+static wstring g_linkNote;
 
 // history
 static std::vector<Saved> g_hist;
@@ -644,6 +651,8 @@ static void drawForm() {
     if (hub) text(L"This person comes from Pulse Hub, and their rides are sent to it.", rc(41, TOP + 300, W - 41, TOP + 340), 22, MUTE);
     else if (g_editing >= 0 && !g_profiles[g_editing].hubId.empty())
         text(L"Pulse Hub no longer lists this person, so their rides stay on this tablet.", rc(41, TOP + 300, W - 41, TOP + 340), 22, MUTE);
+    else if (g_editing >= 0 && hubStatus() != HubStatus::NotSet)
+        text(L"On this tablet only. If they're on Pulse Hub under another name, use Settings, then Link people.", rc(41, TOP + 300, W - 41, TOP + 340), 22, MUTE);
     if (!g_confirm) return;
     int n = g_profiles[g_editing].workouts;
     dialog(L"Delete " + g_profiles[g_editing].name + L"?",
@@ -685,12 +694,47 @@ static void drawSettings() {
     line += L"  ·  " + (waiting == 1 ? wstring(L"1 ride waiting to send") : num(waiting) + L" rides waiting to send");
     if (refused) line += L"  ·  " + num(refused) + L" refused by the hub, kept in Data\\Outbox";
     text(line, rc(p.left + 28, p.top + 116, p.right - 28, p.top + 150), 22, MUTE);
-    text(L"Rides of people from the hub are sent after each ride, and every minute while it can't be reached. "
-         L"Guests and people kept on this tablet stay here.", rc(p.left + 28, p.top + 154, p.right - 28, p.top + 188), 19, MUTE);
+    text(L"Rides of people from the hub are sent after each ride. If someone has another name on this tablet, "
+         L"link them first, so their earlier rides are sent too.", rc(p.left + 28, p.top + 154, p.right - 28, p.top + 188), 19, MUTE);
     bool on = st != HubStatus::NotSet;
     button(B_SYNC, rc(p.left + 28, p.bottom - 96, p.left + 288, p.bottom - 28), L"Sync now", ST_NORMAL, on);
     button(B_BACKFILL, rc(p.left + 308, p.bottom - 96, p.left + 648, p.bottom - 28), L"Send earlier rides", ST_NORMAL, on);
-    text(g_hubNote, rc(p.left + 672, p.bottom - 96, p.right - 28, p.bottom - 28), 22, FG);
+    if (g_hubNote == kSyncing && !hubBusy()) g_hubNote = hubStatus() == HubStatus::Ok ? L"Synced" : L"Couldn't sync";
+    button(B_LINK, rc(p.left + 668, p.bottom - 96, p.left + 928, p.bottom - 28), L"Link people", ST_NORMAL, on);
+    text(g_hubNote, rc(p.left + 952, p.bottom - 96, p.right - 28, p.bottom - 28), 22, FG);
+}
+
+// Link people: someone kept on this tablet on the left, who they are on the hub on the right.
+static void drawLinkPeople() {
+    topBar(L"Link people", -1, barButton(B_LINK_BACK, L"Back"));
+    const float gap = 10, h = 76, w = 306;
+    int from = 0, to = 0;
+    for (int i = 0; i < (int)g_profiles.size(); i++) {
+        const Profile& p = g_profiles[i];
+        int& n = p.fromHub() ? to : from;
+        if (n >= 12) continue;  // shortcut: two columns of six on each side, about what the home screen fits; scroll if a gym needs it
+        float x = (p.fromHub() ? 703.f : 41.f) + n % 2 * (w + gap), y = TOP + 116 + n / 2 * (h + gap);
+        n++;
+        D2D1_RECT_F r = rc(x, y, x + w, y + h);
+        fill(r, PANEL, 14);
+        if (i == g_linkFrom) outline(r, ACC, 14, 2.5f);
+        if (!p.fromHub() || g_linkFrom >= 0) hit((p.fromHub() ? B_LTO : B_LFROM) + i, r, 14);
+        text(p.name, rc(r.left + 20, y + 6, r.right - 14, y + 44), 26, FG, SEMI);
+        text(workoutCount(p.workouts), rc(r.left + 20, y + 42, r.right - 14, r.bottom - 6), 19, MUTE);
+    }
+    text(!g_linkNote.empty() ? g_linkNote
+         : !from ? L"Everyone on this tablet comes from the hub. There's nobody to link."
+         : !to ? L"No people from the hub yet. Check its address in Settings."
+               : L"Someone here is on the hub under another name? Pick them on the left, then who they are on the right.",
+         rc(41, TOP + 4, W - 41, TOP + 48), 24, FG);
+    if (from) label(L"ONLY ON THIS TABLET", rc(41, TOP + 82, 660, TOP + 108));
+    if (to) label(from && g_linkFrom >= 0 ? L"WHO IS " + g_profiles[g_linkFrom].name + L" ON THE HUB?" : wstring(L"FROM THE HUB"),
+                  rc(703, TOP + 82, W - 41, TOP + 108));
+    if (g_linkFrom < 0 || g_linkTo < 0) return;
+    const Profile &a = g_profiles[g_linkFrom], &b = g_profiles[g_linkTo];
+    dialog(a.name + L" is " + b.name + L"?", a.workouts ? workoutCount(a.workouts) + L" will move to " + b.name + L". It can't be undone."
+                                                        : L"There are no workouts to move. " + a.name + L" will be removed.",
+           B_LINK_NO, B_LINK_YES, L"Link", ST_ACCENT);
 }
 
 static const D2D1_RECT_F kList = { 27, BAR + 14, 540, H - 20 };
@@ -927,6 +971,7 @@ static void draw(float w, float h) {
     case PRESETS: drawPresets(); break;
     case ROUTES: drawRoutes(); break;
     case SETTINGS: drawSettings(); break;
+    case LINK_PEOPLE: drawLinkPeople(); break;
     }
 }
 
@@ -1047,6 +1092,28 @@ static void saveSettings() {
     }
     closeForm();
 }
+// The first person who can be linked is picked already.
+static void pickLink() {
+    g_linkFrom = g_linkTo = -1;
+    for (int i = (int)g_profiles.size() - 1; i >= 0; i--)
+        if (!g_profiles[i].fromHub()) g_linkFrom = i;
+}
+static void openLinkPeople() {
+    closeForm();
+    applyHubList();  // a list that came while Settings was open
+    g_linkNote.clear();
+    pickLink();
+    g_screen = LINK_PEOPLE;
+}
+static void linkPeople() {
+    Profile a = g_profiles[g_linkFrom], b = g_profiles[g_linkTo];
+    int n = linkProfile(a, b);
+    reloadProfiles(n >= 0 && curName() == a.name ? b.name : curName());
+    g_linkNote = n < 0 ? L"Couldn't move everything. Check the Data folder isn't open elsewhere, then try again."
+               : n ? workoutCount(n) + L" moved to " + b.name + L". To send them to the hub, go back and tap Send earlier rides."
+                   : a.name + L" is now " + b.name + L".";
+    pickLink();
+}
 static void confirmDelete(bool yes) {
     g_confirm = false;
     if (!yes) { showEdits(true); return; }
@@ -1142,6 +1209,8 @@ static void openRoutes() {
 static void onButton(int id) {
     if (id >= B_RROW) { g_routeSel = id - B_RROW; return; }
     if (id >= B_ROW) { selectRow(id - B_ROW); return; }
+    if (id >= B_LTO) { g_linkTo = id - B_LTO; return; }
+    if (id >= B_LFROM) { g_linkFrom = id - B_LFROM; g_linkNote.clear(); return; }
     if (id >= B_LEN) { g_len = kLengths[id - B_LEN]; return; }
     if (id >= B_PROG) { g_prog = (Program)(id - B_PROG); return; }
     if (id >= B_EDIT) { openForm(id - B_EDIT); return; }
@@ -1161,13 +1230,17 @@ static void onButton(int id) {
     case B_NEW: openForm(-1); return;
     case B_SETTINGS: openSettings(); return;
     case B_SET_SAVE: saveSettings(); return;
-    case B_SYNC: hubPoke(true); g_hubNote = L"Syncing…"; return;
+    case B_SYNC: hubPoke(true); g_hubNote = kSyncing; return;
     case B_BACKFILL: {
         int n = hubQueueEarlier(g_profiles);
         g_hubNote = n == 0 ? L"Nothing new to send" : n == 1 ? L"1 earlier ride queued" : num(n) + L" earlier rides queued";
         if (n) hubPoke(false);
         return;
     }
+    case B_LINK: openLinkPeople(); return;
+    case B_LINK_BACK: openSettings(); return;
+    case B_LINK_YES: linkPeople(); return;
+    case B_LINK_NO: g_linkTo = -1; return;
     case B_HISTORY: case B_VIEW: openHistory(); return;
     case B_BACK: case B_DONE: g_screen = HOME; return;
     case B_SAVE: saveForm(); return;
@@ -1316,7 +1389,8 @@ static int shot(wstring name, const wchar_t* file, UINT w, UINT h) {
     };
     bool alex = name.size() > 5 && name.compare(name.size() - 5, 5, L"-alex") == 0;  // e.g. main-alex: ride as Alex
     if (alex) name.resize(name.size() - 5);
-    bool profiles = alex || name == L"home-profiles" || name.compare(0, 4, L"form") == 0 || name == L"summary-saved" || name == L"history";
+    bool profiles = alex || name == L"home-profiles" || name.compare(0, 4, L"form") == 0 || name.compare(0, 4, L"link") == 0 ||
+                    name == L"summary-saved" || name == L"history";
     if (profiles) {
         if (loadProfiles().empty()) {
             Profile a;
@@ -1357,6 +1431,23 @@ static int shot(wstring name, const wchar_t* file, UINT w, UINT h) {
         g_confirm = name == L"form-confirm";
     } else if (name == L"settings") {
         openSettings();
+    } else if (name == L"settings-sync") {  // Sync now with no hub there: fails if it never ends
+        hubStart(nullptr, WM_HUB_PEOPLE);
+        openSettings();
+        onButton(B_SYNC);
+        for (int i = 0; i < 300 && hubBusy(); i++) Sleep(100);
+        if (hubBusy()) return 1;
+    } else if (name.compare(0, 4, L"link") == 0) {  // made-up people from the hub, one of them Alex under another name
+        for (const wchar_t* n : { L"Alexandra", L"Mei", L"Samuel" }) {
+            Profile p;
+            p.name = n;
+            p.hubId = "7";
+            p.onHub = true;
+            g_profiles.push_back(p);
+        }
+        pickLink();
+        if (name == L"link-confirm") g_linkTo = 2;  // after Alex and Sam: Alexandra
+        g_screen = LINK_PEOPLE;
     } else if (name == L"history") {
         openHistory();
     } else if (name == L"home-exit") {

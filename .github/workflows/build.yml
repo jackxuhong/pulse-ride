@@ -32,7 +32,7 @@ jobs:
           Copy-Item docs\sample-routes\*.gpx build\Routes\
           $names = 'home','home-nobike','home-profiles','home-exit','form','form-confirm','warmup','main','main-alex','paused',
             'cooldown','summary','summary-saved','history','presets','presets-hr','preset-hills','preset-fatburn',
-            'preset-fatburn-alex','summary-preset','routes','route','route-alex','summary-route','settings','form-hub'
+            'preset-fatburn-alex','summary-preset','routes','route','route-alex','summary-route','settings','settings-sync','form-hub','link','link-confirm'
           foreach ($n in $names) {
             $data = Join-Path $env:RUNNER_TEMP "shot-$n"
             $p = Start-Process build\pulseride.exe -ArgumentList '--data',$data,'--shot',$n,"shots\$n.png" -PassThru -Wait

@@ -115,6 +115,33 @@ bool deleteProfile(const wstring& name) {
     return !ec;
 }
 
+int linkProfile(const Profile& from, Profile to) {
+    if (from.name.empty() || from.fromHub() || !to.fromHub() || same(from.name, to.name)) return -1;
+    std::error_code ec;
+    fs::path src = g_root / from.name, dst = g_root / to.name;
+    if (!fs::is_directory(src, ec) || !fs::is_directory(dst, ec)) return -1;
+    if (to.email.empty() && !from.email.empty()) {
+        to.email = from.email;
+        if (!saveProfile(to, to.name)) return -1;
+    }
+    std::vector<fs::path> rides;
+    for (auto& e : fs::directory_iterator(src, ec))
+        if (e.path().extension() == L".csv") rides.push_back(e.path());
+    if (ec) return -1;
+    int moved = 0;
+    for (auto& r : rides) {
+        fs::path file = dst / r.filename();
+        // Both rode in the same minute: keep both. MoveFileEx without REPLACE_EXISTING never overwrites a ride.
+        for (int i = 2; fs::exists(file, ec); i++) file = dst / (r.stem().wstring() + L"_" + std::to_wstring(i) + L".csv");
+        if (!MoveFileExW(r.c_str(), file.c_str(), MOVEFILE_WRITE_THROUGH)) return -1;
+        moved++;
+    }
+    fs::remove(src / L"profile.txt", ec);
+    if (ec) return -1;
+    fs::remove(src, ec);  // only if it's empty: a file the app doesn't know stays where it is
+    return moved;
+}
+
 static const wchar_t* phaseName(Phase p) { return p == Phase::Warmup ? L"warmup" : p == Phase::Main ? L"main" : L"cooldown"; }
 
 bool saveWorkout(const wstring& profile, const SYSTEMTIME& s, const wchar_t* mode, const wchar_t* program, const Workout& w,
