@@ -24,7 +24,7 @@ static std::atomic<int> g_cadence(0), g_actualRes(0), g_cmdLevel(0);
 static std::atomic<unsigned> g_cmdSeq(0);
 static std::atomic<ULONGLONG> g_lastPacket(0), g_lastData(0), g_cmdTime(0);
 static std::atomic<bool> g_simPedal(true);
-static std::atomic<bool> g_on(false);  // the app wants the bike and monitor connected
+static std::atomic<bool> g_on(false), g_hrOn(false);  // the app wants the bike, the monitor connected
 static BLUETOOTH_GATT_EVENT_HANDLE g_events[2];
 
 // Opens the index-th paired device that has this service.
@@ -66,7 +66,7 @@ static bool findChar(const std::vector<BTH_LE_GATT_CHARACTERISTIC>& chars, BYTE 
 }
 
 // Writes the CCCD; repeated after a dropout because an unbonded bike forgets subscriptions on reconnect.
-static bool subscribe(HANDLE h, BTH_LE_GATT_CHARACTERISTIC& c) {
+static bool subscribe(HANDLE h, BTH_LE_GATT_CHARACTERISTIC& c, bool on = true) {
     USHORT n = 0;
     BluetoothGATTGetDescriptors(h, &c, 0, nullptr, &n, BLUETOOTH_GATT_FLAG_NONE);
     std::vector<BTH_LE_GATT_DESCRIPTOR> d(n);
@@ -75,7 +75,7 @@ static bool subscribe(HANDLE h, BTH_LE_GATT_CHARACTERISTIC& c) {
         if (x.DescriptorType == ClientCharacteristicConfiguration) {
             BTH_LE_GATT_DESCRIPTOR_VALUE v = {};
             v.DescriptorType = ClientCharacteristicConfiguration;
-            v.ClientCharacteristicConfiguration.IsSubscribeToNotification = TRUE;
+            v.ClientCharacteristicConfiguration.IsSubscribeToNotification = on;
             return SUCCEEDED(BluetoothGATTSetDescriptorValue(h, &x, &v, BLUETOOTH_GATT_FLAG_NONE));
         }
     return false;
@@ -148,7 +148,7 @@ static void CALLBACK onHeartRate(BTH_LE_GATT_EVENT_TYPE, PVOID out, PVOID) {
 // Uses each paired monitor in turn until one sends data, then stays with it while it does.
 static DWORD WINAPI hrThread(LPVOID) {
     for (DWORD idx = 0;; idx++) {
-        while (!g_on) Sleep(200);
+        while (!g_hrOn) Sleep(200);
         HANDLE h = openService(kHrService, idx);
         if (h == INVALID_HANDLE_VALUE) {
             if (idx == 0) Sleep(5000);  // none paired
@@ -162,17 +162,21 @@ static DWORD WINAPI hrThread(LPVOID) {
             if (x.CharacteristicUuid.IsShortUuid && x.CharacteristicUuid.Value.ShortUuid == 0x2A37) { c = x; found = true; }
         if (found && listen(h, c, onHeartRate, &eh)) {
             ULONGLONG lastData = GetTickCount64(), lastSub = 0;
-            for (; g_on; Sleep(1000)) {
+            for (; g_hrOn; Sleep(1000)) {
                 ULONGLONG now = GetTickCount64();
                 if (now < g_hrTime + 5000) { lastData = now; continue; }
                 if (now > lastData + 20000) break;  // quiet for 20 s: try the next paired monitor
                 if (now > lastSub + 5000) { subscribe(h, c); lastSub = now; }  // the strap may have just been put on
             }
+            // Unlike the bike, a monitor doesn't go quiet by itself: while it keeps sending, the link may stay up with
+            // nothing open here, and no other app can have it. So tell it to stop first.
+            subscribe(h, c, false);
             BluetoothGATTUnregisterEvent(eh, BLUETOOTH_GATT_FLAG_NONE);
         } else {
             Sleep(3000);
         }
         CloseHandle(h);
+        if (!g_hrOn) idx--;  // let go, not lost: start with the same one next time
     }
 }
 
@@ -211,6 +215,7 @@ static DWORD WINAPI bikeThread(LPVOID) {
 }
 
 void bikeConnect(bool on) { g_on = on; }
+void heartRateConnect(bool on) { g_hrOn = on; }
 
 void bikeStart(bool sim) {
     g_sim = sim;

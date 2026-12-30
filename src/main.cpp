@@ -137,9 +137,10 @@ static Route g_rt;    // the route being ridden
 static int g_routeBase;  // level the road asks for, before the offset; changes at most every 5 s
 static ULONGLONG g_routeAt;
 
-// The bike and heart-rate monitor are connected only while a workout is being picked or ridden, so both can sleep
-// the rest of the time.
+// The bike is connected only while a workout is being picked or ridden, so it can sleep the rest of the time. The
+// heart-rate monitor only during a ride, so other apps can have it; a ride left paused lets it go until it goes on.
 static bool bikeNeeded() { return g_screen == RIDE || g_screen == PRESETS || g_screen == ROUTES; }
+static bool heartRateNeeded() { return g_screen == RIDE && !g_wk.left(); }
 static const Profile* cur() { return g_sel >= 0 ? &g_profiles[g_sel] : nullptr; }
 static wstring curName() { return cur() ? cur()->name : L"Guest"; }
 static void reloadProfiles(wstring select, std::string hubId = "") {  // by value: callers often pass a name from g_profiles itself
@@ -365,7 +366,6 @@ static wstring hrRange(int lo, int hi) { return num(lo) + L"–" + num(hi) + L" 
 static wstring progBlocked(Program p) {
     if (!isHrProgram(p)) return L"";
     if (!cur() || !cur()->age) return L"Needs an age in the profile";
-    if (!heartRate()) return L"Needs a heart-rate monitor";
     return L"";
 }
 // The resistance the running preset wants now.
@@ -578,7 +578,7 @@ static void drawRide() {
     if (!hrProg || !inMain || g_wk.paused() || g_steer.prompt == HrSteer::NONE) return;
     wstring head = L"Heart rate below target", more = L"Pedal faster to reach " + hrRange(lo, hi);
     if (g_steer.prompt == HrSteer::EASE_OFF) { head = L"Heart rate above target"; more = L"Ease off to get back to " + hrRange(lo, hi); }
-    if (g_steer.prompt == HrSteer::LOST) { head = L"Heart-rate monitor lost"; more = L"Resistance holds at " + num(g_steer.level) + L" until it's back"; }
+    if (g_steer.prompt == HrSteer::LOST) { head = L"No heart rate"; more = L"Resistance holds at " + num(g_steer.level) + L" until the monitor sends it"; }
     D2D1_RECT_F bn = rc(L, T - 6, Rr, T + 50);
     fill(bn, ACC, 11);
     text(head, rc(bn.left + 24, bn.top, bn.right, bn.bottom), 26, ACC_INK, SEMI);
@@ -918,6 +918,7 @@ static void drawPresets() {
     if (why.empty() && !b.connected) why = L"Connecting to the bike…";
     D2D1_RECT_F go = rc(pn.right - 28 - 240, pn.bottom - 100, pn.right - 28, pn.bottom - 28);
     button(B_START, go, L"Start", ST_ACCENT, why.empty(), 30);
+    if (why.empty() && hrp) why = L"Wear a heart-rate monitor: it connects when you start";
     if (!why.empty()) text(why, rc(go.left - 400, go.top - 40, go.right, go.top - 8), 20, FG, REG, 2);
 }
 
@@ -1351,6 +1352,7 @@ static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         tick((now - last) / 1000.0);
         last = now;
         bikeConnect(bikeNeeded());
+        heartRateConnect(heartRateNeeded());
         applyHubList();
         if (updateState() == Update::Installing) PostQuitMessage(0);  // install.cmd /update is waiting for us to go
         InvalidateRect(hwnd, nullptr, FALSE);
