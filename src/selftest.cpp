@@ -175,6 +175,16 @@ int main() {
         w.skip();
         CHECK(w.phase == Phase::Done);
     }
+    {   // a ride left paused lets the heart-rate monitor go, and pedalling brings it back
+        Workout w;
+        run(w, 10, 80, 100);
+        run(w, 100, 0, 0);
+        CHECK(!w.left());
+        run(w, 30, 0, 0);
+        CHECK(w.left());
+        run(w, 1, 80, 100);
+        CHECK(!w.left());
+    }
     {   // Resume during auto-pause doesn't stick a manual pause on
         Workout w;
         w.skip();

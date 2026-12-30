@@ -118,6 +118,7 @@ struct Sample {
 struct Workout {
     static constexpr double kWarmup = 60, kCooldown = 60, kAutoPause = 3;
     static constexpr double kMinMainToSave = 60;
+    static constexpr double kLeft = 120;  // paused this long: the rider has probably gone
 
     int age = 0;          // from the profile, 0 = not set: no zones
     double weightKg = 0;  // from the profile, 0 = not set: no calories
@@ -132,12 +133,14 @@ struct Workout {
     double phaseLeft = kWarmup;  // seconds left in warm-up or cool-down
     bool manualPause = false, autoPause = false, endedInWarmup = false;
     double stillFor = 0;  // seconds at cadence 0
+    double pausedFor = 0;  // seconds in this pause
     double elapsed = 0;   // wall time including pauses
     double moving = 0, mainMoving = 0, distanceM = 0, energyJ = 0, cadenceSecs = 0, maxPower = 0, maxCadence = 0;
     std::vector<Sample> samples;
     double sampleAcc = 0;
 
     bool paused() const { return manualPause || autoPause; }
+    bool left() const { return pausedFor >= kLeft; }
     bool worthSaving() const { return !endedInWarmup && mainMoving >= kMinMainToSave; }
     double avgPower() const { return moving > 0 ? energyJ / moving : 0; }
     double avgCadence() const { return moving > 0 ? cadenceSecs / moving : 0; }
@@ -148,6 +151,7 @@ struct Workout {
         elapsed += dt;
         stillFor = cadence > 0 ? 0 : stillFor + dt;
         autoPause = stillFor >= kAutoPause;
+        pausedFor = paused() ? pausedFor + dt : 0;
         if (paused()) return;
         moving += dt;
         distanceM += bikeSpeedKmh(cadence) / 3.6 * dt;

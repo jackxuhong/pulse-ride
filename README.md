@@ -42,6 +42,7 @@ the tablet yet. Same stack as [Pulse Timer](https://github.com/jackxuhong/pulse-
 - **The bike** over Bluetooth LE: cadence and resistance read, resistance set (1 to 32). Speed and power are worked
   out from them, power from the bike's own power table. It reconnects by itself after a dropout.
 - **Heart rate** from any paired Bluetooth strap (standard Heart Rate service), with five zones from the rider's age.
+  It is connected only during a ride, so other apps can use it the rest of the time.
 - **Free ride:** you set the resistance.
 - **Presets** of 20 to 45 minutes: **Hills**, **Intervals** and **Pyramid** set the resistance; **Fat burn** and
   **Cardio** steer it to hold your heart rate in a band.
