@@ -307,7 +307,7 @@ static void topBar(const wstring& title, int phase, float right = W - 27, bool s
     wstring bike = phase >= 0 ? L"Bike" : b.connected ? (g_sim ? L"Bike (simulated)" : L"Bike connected") : L"Connecting to bike…";
     x = chip(x, bike, b.connected ? OK : BAD);
     int hr = heartRate();
-    x = chip(x, hr ? L"HR " + num(hr) : L"HR --", hr ? OK : LINE);  // the monitor is optional, so no red
+    if (phase >= 0) x = chip(x, hr ? L"HR " + num(hr) : L"HR --", hr ? OK : LINE);  // connected only during a ride; optional, so no red
     if (!note.empty()) text(note, rc(x - 360, 0, x - 12, BAR), 40, FG, SEMI, 2);
 }
 // A button at the right end of the top bar; returns where the status should end.
